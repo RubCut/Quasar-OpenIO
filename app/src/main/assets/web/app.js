@@ -8,6 +8,24 @@ let busy = false;
 let editing = new Set();
 let toastTimer;
 let events;
+let activePage = 'status';
+let revision = 0;
+
+const pages = { status: 'Состояние', clock: 'Часы', visualizer: 'Визуализатор', volume: 'Громкость' };
+function navigate(focus = false) {
+  const page = location.hash.slice(1);
+  activePage = Object.hasOwn(pages, page) ? page : 'status';
+  document.querySelectorAll('[data-view]').forEach(el => { el.hidden = el.dataset.view !== activePage; });
+  document.querySelectorAll('[data-page]').forEach(el => {
+    if (el.dataset.page === activePage) el.setAttribute('aria-current', 'page');
+    else el.removeAttribute('aria-current');
+  });
+  $('pageTitle').textContent = pages[activePage];
+  $('breadcrumb').textContent = pages[activePage];
+  document.title = `${pages[activePage]} · Quasar OpenIO`;
+  if (focus) $('pageTitle').focus({ preventScroll: true });
+}
+window.addEventListener('hashchange', () => navigate(true));
 
 async function request(path, body) {
   const response = await fetch(path, {
@@ -26,38 +44,46 @@ function connection(connected) {
   online = connected;
   $('connection').textContent = connected ? 'На связи' : 'Нет связи';
   $('connection').classList.toggle('online', connected);
-  document.querySelectorAll('button, input, select').forEach(el => { el.disabled = !connected || busy; });
+  document.querySelectorAll('[data-mode], input, select, #volumeUp, #volumeDown').forEach(el => { el.disabled = !connected || busy; });
   if (!connected) $('previewState').textContent = 'Нет связи · последний кадр';
 }
 
-function field(id, value, isCheck = false) {
-  if (editing.has(id) || document.activeElement === $(id)) return;
+function field(id, value, isCheck = false, force = false) {
+  if (!force && (editing.has(id) || document.activeElement === $(id))) return;
   if (isCheck) $(id).checked = value;
   else $(id).value = value;
 }
 
-function render(status) {
+function render(status, force = false) {
   state = status;
   const r = status.render;
   const volume = Math.round(status.audio.volume * 100);
   document.querySelectorAll('[data-mode]').forEach(el => el.setAttribute('aria-pressed', String(el.dataset.mode === status.mode)));
   $('activeMode').textContent = status.mode === 'auto' ? `Авто · ${titles[status.mode_effective] || status.mode_effective}` : titles[status.mode] || status.mode;
-  field('clockSize', r.clock_size);
-  field('ringEnabled', r.ring_enabled, true);
-  field('ringColor', r.ring_color);
-  field('sensitivity', r.scope_sensitivity);
+  field('clockSize', r.clock_size, false, force);
+  field('clockRingEnabled', r.clock_ring_enabled, true, force);
+  field('visualizerRingEnabled', r.visualizer_ring_enabled, true, force);
+  field('ringColor', r.ring_color, false, force);
+  $('ringColorValue').textContent = r.ring_color;
+  for (const [id, value] of [['screenBrightness', r.screen_brightness], ['ringBrightness', r.ring_brightness]]) {
+    field(id, value, false, force);
+    if (!editing.has(id)) $(`${id}Value`).textContent = `${value} %`;
+  }
+  field('sensitivity', r.scope_sensitivity, false, force);
   if (!editing.has('sensitivity')) $('sensitivityValue').textContent = `${r.scope_sensitivity.toFixed(2).replace(/0+$/, '').replace(/\.$/, '')}×`;
   // Keep old saved values selectable rather than silently showing another value.
   for (const [id, value, unit] of [['fps', r.scope_fps, 'кадров/с'], ['smooth', r.scope_smooth, 'мс']]) {
     if (!Array.from($(id).options).some(option => option.value === String(value))) $(id).add(new Option(`${value} ${unit}`, value));
-    field(id, value);
+    field(id, value, false, force);
   }
-  field('volume', volume);
+  field('volume', volume, false, force);
   if (!editing.has('volume')) $('volumeValue').textContent = volume;
-  field('volumeFeedback', status.general.ring_volume.anim, true);
+  field('volumeFeedback', status.general.ring_volume.anim, true, force);
   $('audioState').textContent = status.mode_effective !== 'oscilloscope' ? 'Включится вместе с визуализатором' : status.audio.capture ? `Звук подключён · ${r.scope_fps_actual} кадров/с` : 'Звук недоступен';
   $('previewState').textContent = status.display.started ? 'Живой предпросмотр' : 'Экран недоступен';
-  $('deviceState').textContent = status.display.started && status.input.started ? 'Экран и кнопки подключены' : 'Проверьте доступ к экрану и кнопкам';
+  $('deviceState').textContent = status.takeover && status.display.started && status.input.started ? 'OpenIO работает' : 'Оборудование недоступно';
+  $('statusVolume').textContent = `${volume} %`;
+  $('statusRing').textContent = `Часы: ${r.clock_ring_enabled ? 'вкл.' : 'выкл.'} · Визуализатор: ${r.visualizer_ring_enabled ? 'вкл.' : 'выкл.'}`;
   $('version').textContent = status.version;
   const issues = [];
   if (!status.display.started) issues.push('Нет доступа к экрану Станции. Проверьте root-доступ OpenIO.');
@@ -69,7 +95,9 @@ function render(status) {
 }
 
 async function refresh() {
+  const started = revision;
   const status = await request('/api/status');
+  if (started !== revision) return;
   render(status);
   connection(true);
 }
@@ -77,6 +105,7 @@ async function refresh() {
 async function change(path, body) {
   if (!online || busy) return;
   busy = true;
+  revision++;
   connection(online);
   try {
     await request(path, body);
@@ -88,7 +117,7 @@ async function change(path, body) {
     toastTimer = setTimeout(() => { $('toast').hidden = true; }, 1500);
   } catch (error) {
     editing.clear();
-    if (state) render(state);
+    if (state) render(state, true);
     $('error').textContent = `Не удалось сохранить: ${error.message}.`;
     $('error').hidden = false;
   } finally {
@@ -104,18 +133,21 @@ document.querySelectorAll('[data-mode]').forEach(button => button.addEventListen
   }
   await change('/api/mode', { mode: button.dataset.mode });
 }));
-for (const id of ['volume', 'sensitivity']) {
+for (const id of ['volume', 'sensitivity', 'screenBrightness', 'ringBrightness']) {
   $(id).addEventListener('input', () => {
     editing.add(id);
-    $(id === 'volume' ? 'volumeValue' : 'sensitivityValue').textContent = id === 'volume' ? $(id).value : `${$(id).value}×`;
+    $(`${id}Value`).textContent = id === 'volume' ? $(id).value : `${$(id).value}${id === 'sensitivity' ? '×' : ' %'}`;
   });
 }
 $('volume').addEventListener('change', () => change('/api/volume', { value: Number($('volume').value) / 100 }));
 $('volumeDown').addEventListener('click', () => change('/api/volume', { value: Math.max(0, state.audio.volume_level - 1) / state.audio.volume_max }));
 $('volumeUp').addEventListener('click', () => change('/api/volume', { value: Math.min(state.audio.volume_max, state.audio.volume_level + 1) / state.audio.volume_max }));
 $('clockSize').addEventListener('change', () => change('/api/clock', { size: $('clockSize').value }));
-$('ringEnabled').addEventListener('change', () => change('/api/render', { ring_enabled: $('ringEnabled').checked }));
+$('clockRingEnabled').addEventListener('change', () => change('/api/render', { clock_ring_enabled: $('clockRingEnabled').checked }));
+$('visualizerRingEnabled').addEventListener('change', () => change('/api/render', { visualizer_ring_enabled: $('visualizerRingEnabled').checked }));
 $('ringColor').addEventListener('change', () => change('/api/render', { ring_color: $('ringColor').value }));
+$('screenBrightness').addEventListener('change', () => change('/api/render', { screen_brightness: Number($('screenBrightness').value) }));
+$('ringBrightness').addEventListener('change', () => change('/api/render', { ring_brightness: Number($('ringBrightness').value) }));
 $('sensitivity').addEventListener('change', () => change('/api/render', { scope_sensitivity: Number($('sensitivity').value) }));
 $('fps').addEventListener('change', () => change('/api/render', { scope_fps: Number($('fps').value) }));
 $('smooth').addEventListener('change', () => change('/api/render', { scope_smooth: Number($('smooth').value) }));
@@ -147,7 +179,7 @@ function drawRing(bytes) {
 }
 
 async function preview() {
-  if (!document.hidden && online) {
+  if (!document.hidden && online && activePage === 'status') {
     try {
       const results = await Promise.all(['/api/frame.rgb', '/api/ring.rgb'].map(async path => {
         const response = await fetch(path, { cache: 'no-store', signal: AbortSignal.timeout(4000) });
@@ -187,6 +219,7 @@ async function poll() {
 
 drawMatrix(new Array(1200).fill(0));
 drawRing(new Array(72).fill(0));
+navigate();
 connectEvents();
 poll();
 preview();

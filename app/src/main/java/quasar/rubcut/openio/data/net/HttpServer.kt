@@ -594,6 +594,31 @@ class HttpServer(
         var touched = false
         var ok = true
 
+        for ((key, mode) in listOf("clock_ring_enabled" to "clock", "visualizer_ring_enabled" to "oscilloscope")) {
+            val raw = request.query[key] ?: body?.takeIf { it.has(key) }?.optString(key)
+            if (raw != null) {
+                val enabled = when (raw.lowercase()) {
+                    "true", "1", "on" -> true
+                    "false", "0", "off" -> false
+                    else -> return Result.Full(400, body = errorJson("$key must be true or false"))
+                }
+                ok = api.setModeRingEnabled(mode, enabled) && ok
+                touched = true
+            }
+        }
+
+        for (key in listOf("screen_brightness", "ring_brightness")) {
+            val raw = request.query[key] ?: body?.takeIf { it.has(key) }?.optString(key)
+            if (raw != null) {
+                val percent = raw.toIntOrNull()
+                if (percent == null || percent !in 0..100) {
+                    return Result.Full(400, body = errorJson("$key must be an integer from 0 to 100"))
+                }
+                ok = (if (key == "screen_brightness") api.setScreenBrightness(percent) else api.setRingBrightness(percent)) && ok
+                touched = true
+            }
+        }
+
         val colorText = request.query["ring_color"]
             ?: body?.takeIf { it.has("ring_color") }?.optString("ring_color")
         if (colorText != null) {
@@ -712,7 +737,7 @@ class HttpServer(
             return Result.Full(
                 400,
                 body = errorJson(
-                    "ring_color, ring_enabled, ring_spectrum, scope_fps, scope_sensitivity, scope_smooth, scope_band, ring_origin, capture_rate, clock_size, animation_color or auto is required",
+                    "ring_color, ring_enabled, clock_ring_enabled, visualizer_ring_enabled, screen_brightness, ring_brightness, ring_spectrum, scope_fps, scope_sensitivity, scope_smooth, scope_band, ring_origin, capture_rate, clock_size, animation_color or auto is required",
                 ),
             )
         }
@@ -940,7 +965,9 @@ class HttpServer(
         val terminator = byteArrayOf(13, 10, 13, 10)
         while (buffer.size() < 16_384) {
             val value = input.read()
-            if (value < 0) return null
+            if (value < 0) {
+                return null
+            }
             buffer.write(value)
             if (value.toByte() == terminator[match]) {
                 match++
@@ -970,7 +997,9 @@ class HttpServer(
         if (raw.isBlank()) return emptyMap()
         val result = LinkedHashMap<String, String>()
         for (part in raw.split('&')) {
-            if (part.isBlank()) continue
+            if (part.isBlank()) {
+                continue
+            }
             val key = part.substringBefore('=')
             val value = part.substringAfter('=', "")
             result[decode(key)] = decode(value)

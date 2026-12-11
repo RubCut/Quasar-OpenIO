@@ -18,6 +18,9 @@ interface ControlApi {
     fun setVolume(volume: Float): Boolean
     fun setRingColor(rgb: Int): Boolean
     fun setRingEnabled(enabled: Boolean): Boolean
+    fun setModeRingEnabled(mode: String, enabled: Boolean): Boolean
+    fun setScreenBrightness(percent: Int): Boolean
+    fun setRingBrightness(percent: Int): Boolean
     fun setRingSpectrum(enabled: Boolean): Boolean
     fun setScopeFps(fps: Int): Boolean
     fun setScopeSensitivity(value: Float): Boolean

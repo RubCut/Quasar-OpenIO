@@ -241,6 +241,10 @@ class QuasarService : Service(), ControlApi {
         loadScreenState()
         engine.setRingColor(settings.ringColor)
         engine.setRingEnabled(settings.ringEnabled)
+        engine.setModeRingEnabled(QuasarMode.CLOCK, settings.clockRingEnabled)
+        engine.setModeRingEnabled(QuasarMode.OSCILLOSCOPE, settings.visualizerRingEnabled)
+        engine.setScreenBrightness(settings.screenBrightness)
+        engine.setRingBrightness(settings.ringBrightness)
         engine.setRingSpectrum(settings.ringSpectrum)
         engine.setScopeFps(settings.scopeFps)
         engine.setScopeSensitivity(settings.scopeSensitivity)
@@ -696,14 +700,11 @@ class QuasarService : Service(), ControlApi {
         return animationFromProvider(located)
     }
 
-    /** Applies the stored config of the selected clock/visualiser/animation. */
+    /** Restores selected resources; runtime settings remain the user's saved values. */
     private fun applySelectionConfig() {
-        selectedClock?.let { key ->
-            plugins.locate(key)?.let { applyPluginConfig(it.provider, plugins.config(it)) }
-        }
-        selectedVisualizer?.let { key ->
-            plugins.locate(key)?.let { applyPluginConfig(it.provider, plugins.config(it)) }
-        }
+        // Provider defaults are applied only when a provider is explicitly
+        // selected/configured. Reapplying them at startup or on every auto
+        // transition would overwrite clock size, FPS and sensitivity.
         selectedAnimation?.let { key ->
             plugins.locate(key)?.let { located ->
                 animationFromProvider(located)?.let { engine.setIdleAnimation(it) }
@@ -786,6 +787,10 @@ class QuasarService : Service(), ControlApi {
                 JSONObject()
                     .put("ring_color", RendererConfig.hex(engine.ringColor))
                     .put("ring_enabled", engine.ringEnabled)
+                    .put("clock_ring_enabled", engine.clockRingEnabled)
+                    .put("visualizer_ring_enabled", engine.visualizerRingEnabled)
+                    .put("screen_brightness", engine.screenBrightness)
+                    .put("ring_brightness", engine.ringBrightness)
                     .put("ring_spectrum", engine.ringSpectrum)
                     .put("ring_size", 24)
                     .put("ring_direction", "clockwise")
@@ -1223,10 +1228,34 @@ class QuasarService : Service(), ControlApi {
         return true
     }
 
+    override fun setModeRingEnabled(mode: String, enabled: Boolean): Boolean {
+        val target = QuasarMode.fromId(mode) ?: return false
+        if (!engine.setModeRingEnabled(target, enabled)) return false
+        persistRenderSettings()
+        emitEvent("mode_ring_enabled") { put("mode", mode); put("enabled", enabled) }
+        return true
+    }
+
     override fun setRingSpectrum(enabled: Boolean): Boolean {
         engine.setRingSpectrum(enabled)
         persistRenderSettings()
         emitEvent("ring_spectrum") { put("enabled", engine.ringSpectrum) }
+        return true
+    }
+
+    override fun setScreenBrightness(percent: Int): Boolean {
+        if (percent !in 0..100) return false
+        engine.setScreenBrightness(percent)
+        persistRenderSettings()
+        emitEvent("screen_brightness") { put("value", percent) }
+        return true
+    }
+
+    override fun setRingBrightness(percent: Int): Boolean {
+        if (percent !in 0..100) return false
+        engine.setRingBrightness(percent)
+        persistRenderSettings()
+        emitEvent("ring_brightness") { put("value", percent) }
         return true
     }
 
@@ -1945,6 +1974,10 @@ class QuasarService : Service(), ControlApi {
             RendererConfig.RuntimeSettings(
                 ringColor = engine.ringColor,
                 ringEnabled = engine.ringEnabled,
+                clockRingEnabled = engine.clockRingEnabled,
+                visualizerRingEnabled = engine.visualizerRingEnabled,
+                screenBrightness = engine.screenBrightness,
+                ringBrightness = engine.ringBrightness,
                 ringSpectrum = engine.ringSpectrum,
                 scopeFps = engine.scopeFps,
                 scopeSensitivity = engine.scopeSensitivity,

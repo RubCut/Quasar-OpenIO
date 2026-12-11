@@ -24,6 +24,10 @@ object RendererConfig {
     private const val PREFS = "quasar_settings"
     private const val KEY_RING_COLOR = "ring_color"
     private const val KEY_RING_ENABLED = "ring_enabled"
+    private const val KEY_CLOCK_RING_ENABLED = "clock_ring_enabled"
+    private const val KEY_VISUALIZER_RING_ENABLED = "visualizer_ring_enabled"
+    private const val KEY_SCREEN_BRIGHTNESS = "screen_brightness"
+    private const val KEY_RING_BRIGHTNESS = "ring_brightness"
     private const val KEY_RING_SPECTRUM = "ring_spectrum"
     private const val KEY_SCOPE_FPS = "scope_fps"
     private const val KEY_SCOPE_SENSITIVITY = "scope_sensitivity"
@@ -47,6 +51,10 @@ object RendererConfig {
     data class RuntimeSettings(
         val ringColor: Int = DEFAULT_RING_COLOR,
         val ringEnabled: Boolean = true,
+        val clockRingEnabled: Boolean = true,
+        val visualizerRingEnabled: Boolean = true,
+        val screenBrightness: Int = 100,
+        val ringBrightness: Int = 100,
         val ringSpectrum: Boolean = false,
         val scopeFps: Int = QuasarEngine.MAX_SCOPE_FPS,
         val scopeSensitivity: Float = 1f,
@@ -118,6 +126,10 @@ object RendererConfig {
             RuntimeSettings(
                 ringColor = prefs.getInt(KEY_RING_COLOR, defaults.ringColor),
                 ringEnabled = prefs.getBoolean(KEY_RING_ENABLED, defaults.ringEnabled),
+                clockRingEnabled = prefs.getBoolean(KEY_CLOCK_RING_ENABLED, prefs.getBoolean(KEY_RING_ENABLED, defaults.ringEnabled)),
+                visualizerRingEnabled = prefs.getBoolean(KEY_VISUALIZER_RING_ENABLED, prefs.getBoolean(KEY_RING_ENABLED, defaults.ringEnabled)),
+                screenBrightness = prefs.getInt(KEY_SCREEN_BRIGHTNESS, defaults.screenBrightness),
+                ringBrightness = prefs.getInt(KEY_RING_BRIGHTNESS, defaults.ringBrightness),
                 // Spectrum presets are gone; never re-enable them from prefs.
                 ringSpectrum = false,
                 scopeFps = prefs.getInt(KEY_SCOPE_FPS, defaults.scopeFps),
@@ -137,6 +149,10 @@ object RendererConfig {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putInt(KEY_RING_COLOR, normalized.ringColor)
             .putBoolean(KEY_RING_ENABLED, normalized.ringEnabled)
+            .putBoolean(KEY_CLOCK_RING_ENABLED, normalized.clockRingEnabled)
+            .putBoolean(KEY_VISUALIZER_RING_ENABLED, normalized.visualizerRingEnabled)
+            .putInt(KEY_SCREEN_BRIGHTNESS, normalized.screenBrightness)
+            .putInt(KEY_RING_BRIGHTNESS, normalized.ringBrightness)
             .putBoolean(KEY_RING_SPECTRUM, false)
             .putInt(KEY_SCOPE_FPS, normalized.scopeFps)
             .putFloat(KEY_SCOPE_SENSITIVITY, normalized.scopeSensitivity)
@@ -153,6 +169,10 @@ object RendererConfig {
     fun normalize(settings: RuntimeSettings): RuntimeSettings = RuntimeSettings(
         ringColor = settings.ringColor and 0xFFFFFF,
         ringEnabled = settings.ringEnabled,
+        clockRingEnabled = settings.clockRingEnabled,
+        visualizerRingEnabled = settings.visualizerRingEnabled,
+        screenBrightness = settings.screenBrightness.coerceIn(0, 100),
+        ringBrightness = settings.ringBrightness.coerceIn(0, 100),
         ringSpectrum = false,
         scopeFps = settings.scopeFps.coerceIn(1, QuasarEngine.MAX_SCOPE_FPS),
         scopeSensitivity = settings.scopeSensitivity.coerceIn(

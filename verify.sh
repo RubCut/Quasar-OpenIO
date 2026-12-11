@@ -34,6 +34,11 @@ assert s['takeover'] and s['sdk']['frozen'], 'stock io is not suspended'
 assert 0 <= s['audio']['volume_level'] <= s['audio']['volume_max']
 assert s['audio']['volume_max'] > 0
 assert 0 <= s['audio']['volume'] <= 1
+assert 0 <= s['render']['screen_brightness'] <= 100
+assert 0 <= s['render']['ring_brightness'] <= 100
+expected_ring = {'clock': s['render']['clock_ring_enabled'], 'oscilloscope': s['render']['visualizer_ring_enabled'], 'off': False}
+if s['mode_effective'] in expected_ring:
+    assert s['render']['ring_enabled'] == expected_ring[s['mode_effective']]
 assert len(raw('/api/frame.rgb')) == 1200
 assert len(raw('/api/ring.rgb')) == 72
 assert raw('/api/frame.bmp').startswith(b'BM')
@@ -44,7 +49,7 @@ else:
 html = raw('/').decode()
 js = raw('/app.js').decode()
 css = raw('/style.css').decode()
-for control in ['clockSize', 'sensitivity', 'volume', 'ringEnabled', 'volumeFeedback']:
+for control in ['clockSize', 'sensitivity', 'volume', 'clockRingEnabled', 'visualizerRingEnabled', 'screenBrightness', 'ringBrightness', 'volumeFeedback']:
     assert f'id="{control}"' in html, control
 assert '/api/volume' in js and '/api/mode' in js
 assert '@media' in css

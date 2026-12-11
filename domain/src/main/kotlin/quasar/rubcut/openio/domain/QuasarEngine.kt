@@ -13,6 +13,7 @@ import quasar.rubcut.openio.domain.port.ScreenOutput
 import quasar.rubcut.openio.domain.render.AnimationRenderer
 import quasar.rubcut.openio.domain.render.ClockRenderer
 import quasar.rubcut.openio.domain.render.ClockSize
+import quasar.rubcut.openio.domain.render.ColorUtil
 import quasar.rubcut.openio.domain.render.GifAnimation
 import quasar.rubcut.openio.domain.render.GifDecoder
 import quasar.rubcut.openio.domain.render.OscilloscopeRenderer
@@ -32,6 +33,7 @@ class QuasarEngine(
     private val scopeRenderer: OscilloscopeRenderer = OscilloscopeRenderer(),
     private val testRenderer: TestPatternRenderer = TestPatternRenderer(),
     @Suppress("UNUSED_PARAMETER") stockFrames: StockFrameSource? = null,
+    private val nanoTime: () -> Long = System::nanoTime,
 ) {
     private val pcm = PcmRingBuffer(8192)
     private val renderLock = Any()
@@ -54,10 +56,25 @@ class QuasarEngine(
     var scopeSensitivity: Float = 1f
         private set
 
-    /** When false the 24-LED ring is cleared and stays dark. */
+    /** Each display mode owns its ring setting, including in auto mode. */
     @Volatile
-    var ringEnabled: Boolean = true
+    var clockRingEnabled: Boolean = true
         private set
+
+    @Volatile
+    var visualizerRingEnabled: Boolean = true
+        private set
+
+    @Volatile
+    private var otherRingEnabled = true
+
+    val ringEnabled: Boolean
+        get() = when (mode) {
+            QuasarMode.CLOCK, QuasarMode.AUTO -> clockRingEnabled
+            QuasarMode.OSCILLOSCOPE -> visualizerRingEnabled
+            QuasarMode.OFF -> false
+            else -> otherRingEnabled
+        }
 
     /**
      * When false the screen output is blanked (black frame) no matter what is
@@ -65,6 +82,14 @@ class QuasarEngine(
      * all suppressed. The ring keeps running — it has its own [ringEnabled].
      */
     var screenEnabled: Boolean = true
+        private set
+
+    @Volatile
+    var screenBrightness: Int = 100
+        private set
+
+    @Volatile
+    var ringBrightness: Int = 100
         private set
 
     /** Stock clock glyph size. */
@@ -172,8 +197,8 @@ class QuasarEngine(
             synchronized(renderLock) {
                 lastFrame = ScreenFrame()
                 lastRing = RingFrame()
-                screen.drawScreen(lastFrame.copy())
-                ring.drawRing(lastRing.copy())
+                drawScreen(lastFrame)
+                drawRing(lastRing)
             }
             return
         }
@@ -208,7 +233,7 @@ class QuasarEngine(
         synchronized(renderLock) {
             overlayAnimation = animation
             overlayLoop = loop
-            overlayStartNs = System.nanoTime()
+            overlayStartNs = nanoTime()
             lastAnimationKey = ""
         }
     }
@@ -218,7 +243,7 @@ class QuasarEngine(
             if (overlayAnimation != null) {
                 overlayAnimation = null
                 lastAnimationKey = ""
-                renderIdleLocked()
+                restoreAfterOverlayLocked()
             }
         }
     }
@@ -273,16 +298,32 @@ class QuasarEngine(
     }
 
     fun setRingEnabled(enabled: Boolean) {
-        ringEnabled = enabled
+        clockRingEnabled = enabled
+        visualizerRingEnabled = enabled
+        otherRingEnabled = enabled
+        refreshRingEnabled()
+    }
+
+    fun setModeRingEnabled(target: QuasarMode, enabled: Boolean): Boolean {
+        when (target) {
+            QuasarMode.CLOCK -> clockRingEnabled = enabled
+            QuasarMode.OSCILLOSCOPE -> visualizerRingEnabled = enabled
+            else -> return false
+        }
+        refreshRingEnabled()
+        return true
+    }
+
+    private fun refreshRingEnabled() {
         lastScopeMs = 0L
         if (mode == QuasarMode.CLOCK) {
             tick(LocalTime.now())
         } else if (mode == QuasarMode.OSCILLOSCOPE) {
             synchronized(renderLock) { renderScopeLocked() }
-        } else if (!enabled) {
+        } else if (!ringEnabled) {
             synchronized(renderLock) {
                 lastRing = RingFrame()
-                ring.drawRing(lastRing.copy())
+                drawRing(lastRing)
             }
         }
     }
@@ -294,11 +335,26 @@ class QuasarEngine(
         if (!enabled) {
             synchronized(renderLock) {
                 lastFrame = ScreenFrame()
-                screen.drawScreen(lastFrame.copy())
+                drawScreen(lastFrame)
             }
             return
         }
         repaintNow()
+    }
+
+    /** Applies brightness at output, without altering the renderer's colours. */
+    fun setScreenBrightness(percent: Int) {
+        synchronized(renderLock) {
+            screenBrightness = percent.coerceIn(0, 100)
+            drawScreen(lastFrame)
+        }
+    }
+
+    fun setRingBrightness(percent: Int) {
+        synchronized(renderLock) {
+            ringBrightness = percent.coerceIn(0, 100)
+            drawRing(lastRing)
+        }
     }
 
     /** Binds logical LED 0 (front marker) to physical LED [offset]. */
@@ -387,11 +443,11 @@ class QuasarEngine(
     private fun frameTickLocked() {
         val overlay = overlayAnimation
         if (overlay != null) {
-            val elapsed = (System.nanoTime() - overlayStartNs) / 1_000_000L
+            val elapsed = (nanoTime() - overlayStartNs) / 1_000_000L
             if (!overlayLoop && elapsed >= GifDecoder.durationMs(overlay)) {
                 overlayAnimation = null
                 lastAnimationKey = ""
-                renderIdleLocked()
+                restoreAfterOverlayLocked()
             } else {
                 publishAnimation(overlay, elapsed, overlayLoop)
             }
@@ -404,6 +460,17 @@ class QuasarEngine(
             QuasarMode.CLOCK, QuasarMode.TEST ->
                 if (ringPattern != null) ringTickLocked()
             else -> Unit
+        }
+    }
+
+    /** Return directly to the selected renderer, without an idle-animation frame. */
+    private fun restoreAfterOverlayLocked() {
+        when (mode) {
+            QuasarMode.CLOCK, QuasarMode.AUTO -> renderClock(LocalTime.now())
+            QuasarMode.OSCILLOSCOPE -> renderScopeLocked()
+            QuasarMode.ANIMATION -> renderIdleLocked()
+            QuasarMode.TEST -> publish(testRenderer.render(), testRenderer.chaseRing(testStep++))
+            QuasarMode.CUSTOM, QuasarMode.OFF -> publish(ScreenFrame(), RingFrame())
         }
     }
 
@@ -422,7 +489,7 @@ class QuasarEngine(
         }
         val out = if (ringEnabled) frame.rotated(ringOrigin) else RingFrame(frame.size)
         lastRing = out
-        ring.drawRing(out.copy())
+        drawRing(out)
     }
 
     private fun ringPatternFrameLocked(): RingFrame? {
@@ -496,12 +563,12 @@ class QuasarEngine(
         synchronized(renderLock) {
             mode = QuasarMode.CUSTOM
             lastFrame = frame.copy()
-            screen.drawScreen(if (screenEnabled) frame.copy() else ScreenFrame())
+            drawScreen(frame)
         }
         return true
     }
 
-    fun snapshotFrame(): ScreenFrame = synchronized(renderLock) { lastFrame.copy() }
+    fun snapshotFrame(): ScreenFrame = synchronized(renderLock) { screenOutputFrame(lastFrame) }
 
     fun drawCustomRingRgb(rgb888: ByteArray): Boolean {
         if (rgb888.size != RingFrame.RGB888_BYTES) return false
@@ -514,7 +581,7 @@ class QuasarEngine(
             val frame = if (ringEnabled) ringFrame.copy() else RingFrame(ringFrame.size)
             ringOverride = frame
             lastRing = frame.copy()
-            ring.drawRing(lastRing.copy())
+            drawRing(lastRing)
         }
         return true
     }
@@ -527,7 +594,7 @@ class QuasarEngine(
         }
     }
 
-    fun snapshotRing(): RingFrame = synchronized(renderLock) { lastRing.copy() }
+    fun snapshotRing(): RingFrame = synchronized(renderLock) { ringOutputFrame(lastRing) }
 
     fun latestPcm(maxSamples: Int = 4096): ShortArray = pcm.snapshot(maxSamples)
 
@@ -611,9 +678,25 @@ class QuasarEngine(
         val pattern = if (override == null) ringPatternFrameLocked() else null
         val base = override ?: pattern ?: ringFrame
         lastRing = if (ringEnabled) base.rotated(ringOrigin) else RingFrame(base.size)
-        screen.drawScreen(if (screenEnabled) frame else ScreenFrame())
-        ring.drawRing(lastRing)
+        drawScreen(frame)
+        drawRing(lastRing)
     }
+
+    // Keep raw frames intact so brightness changes never compound and can
+    // restore a static frame immediately, including a paused volume overlay.
+    private fun screenOutputFrame(frame: ScreenFrame): ScreenFrame = frame.copy().also { out ->
+        val gain = if (screenEnabled && mode != QuasarMode.OFF) screenBrightness / 100f else 0f
+        for (i in out.pixels.indices) out.pixels[i] = ColorUtil.scale(out.pixels[i], gain)
+    }
+
+    private fun ringOutputFrame(frame: RingFrame): RingFrame = frame.copy().also { out ->
+        val gain = if (ringEnabled) ringBrightness / 100f else 0f
+        for (i in out.pixels.indices) out.pixels[i] = ColorUtil.scale(out.pixels[i], gain)
+    }
+
+    private fun drawScreen(frame: ScreenFrame): Boolean = screen.drawScreen(screenOutputFrame(frame))
+
+    private fun drawRing(frame: RingFrame): Boolean = ring.drawRing(ringOutputFrame(frame))
 
     companion object {
         /** 50 fps is smooth on the panel and above the HAL block rate. */
