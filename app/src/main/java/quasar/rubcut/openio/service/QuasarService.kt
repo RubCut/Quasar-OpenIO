@@ -36,6 +36,7 @@ import quasar.rubcut.openio.data.plugin.PluginStore
 import quasar.rubcut.openio.data.root.RootManager
 import quasar.rubcut.openio.domain.QuasarEngine
 import quasar.rubcut.openio.domain.audio.ScopeBand
+import quasar.rubcut.openio.domain.audio.SoundActivity
 import quasar.rubcut.openio.domain.led.LedPattern
 import quasar.rubcut.openio.domain.model.AudioChunk
 import quasar.rubcut.openio.domain.model.InputEvent
@@ -100,6 +101,14 @@ class QuasarService : Service(), ControlApi {
 
     @Volatile
     private var keepSdkFrozen = false
+
+    private val runtimeLock = Any()
+    private val autoLock = Any()
+    private val soundActivity = SoundActivity()
+
+    @Volatile private var openIoSelected = true
+    @Volatile private var autoDetection = "media"
+    @Volatile private var silenceTimeoutMs = 1000
 
     @Volatile
     private var autoEnabled = false
@@ -258,6 +267,9 @@ class QuasarService : Service(), ControlApi {
         engine.setRingOrigin(settings.ringOrigin)
         engine.setScopeBand(ScopeBand.fromId(settings.scopeBand))
         autoEnabled = settingsPrefs.getBoolean("auto_enabled", true)
+        openIoSelected = settingsPrefs.getString("display_owner", "openio") != "stock"
+        autoDetection = settingsPrefs.getString("auto_detection", "media")?.takeIf { it in listOf("media", "sound") } ?: "media"
+        silenceTimeoutMs = settingsPrefs.getInt("auto_silence_ms", 1000).coerceIn(100, 60000)
         applySelectionConfig()
         if (!autoEnabled) engine.setMode(restoredMode())
         playback = PlaybackMonitor(this)
@@ -277,6 +289,7 @@ class QuasarService : Service(), ControlApi {
         speaker = AudioTrackSink()
         recorder = VisualizerAudioSource(
             ::onAudioChunk,
+            onLevel = { rms, at -> soundActivity.observe(rms, at) },
         )
         root = RootManager(this)
 
@@ -290,7 +303,9 @@ class QuasarService : Service(), ControlApi {
             Thread(runnable, "quasar-tone").apply { isDaemon = true }
         }
         systemVolume = SystemVolume(this) { percent ->
-            if (!worker.isShutdown) worker.execute { inputActions.onSystemVolumeChanged(percent) }
+            if (!worker.isShutdown) worker.execute {
+                if (keepSdkFrozen) inputActions.onSystemVolumeChanged(percent)
+            }
         }
         systemVolume.start()
         mediaAnimations = MediaAnimations(this, engine, animations, settingsPrefs, worker) { name, body ->
@@ -332,17 +347,19 @@ class QuasarService : Service(), ControlApi {
         scheduler.scheduleWithFixedDelay({ maintenance() }, 15, 20, TimeUnit.SECONDS)
         scheduler.scheduleWithFixedDelay(
             { runCatching { autoTick() }.onFailure { Log.w(TAG, "auto tick failed", it) } },
-            2,
-            2,
-            TimeUnit.SECONDS,
+            200,
+            100,
+            TimeUnit.MILLISECONDS,
         )
         // Media-event animations poll the fresh playback state every second;
         // inputActions.tick() clears the volume ring arc after idle time.
         scheduler.scheduleWithFixedDelay(
             {
                 runCatching {
-                    mediaAnimations.poll()
-                    inputActions.tick()
+                    if (keepSdkFrozen) {
+                        mediaAnimations.poll()
+                        inputActions.tick()
+                    }
                 }.onFailure { Log.w(TAG, "media/input tick failed", it) }
             },
             4,
@@ -380,7 +397,6 @@ class QuasarService : Service(), ControlApi {
         serviceRunning = false
         instance = null
         if (::systemVolume.isInitialized) runCatching { systemVolume.stop() }
-        if (::root.isInitialized) runCatching { root.releaseSdkOwner() }
         runCatching { scheduler.shutdownNow() }
         runCatching { worker.shutdownNow() }
         runCatching { toneExecutor.shutdownNow() }
@@ -396,6 +412,7 @@ class QuasarService : Service(), ControlApi {
         runCatching { speaker.stop() }
         runCatching { input.stop() }
         runCatching { display.stop() }
+        if (::root.isInitialized) runCatching { root.releaseSdkOwner() }
 
         if (rootAvailable) {
             // Never leave io.sdk stopped or without microphone access after
@@ -425,7 +442,7 @@ class QuasarService : Service(), ControlApi {
 
     // ---------------------------------------------------------------- setup
 
-    private fun setupRuntime() {
+    private fun setupRuntime(): Unit = synchronized(runtimeLock) {
         try {
             rootAvailable = runCatching { root.isRoot() }.getOrDefault(false)
             selinux = runCatching { root.selinux() }.getOrDefault("unknown")
@@ -464,37 +481,7 @@ class QuasarService : Service(), ControlApi {
                 emitEvent("setup_error") { put("error", "root unavailable; display/input need root chmod") }
             }
 
-            if (!displayStarted) {
-                displayStarted = display.start()
-                emitEvent("display") {
-                    put("ok", displayStarted)
-                    put("info", display.info())
-                }
-            }
-            if (!inputStarted) {
-                inputStarted = input.start()
-                emitEvent("input_device") { put("ok", inputStarted) }
-            }
-            // OpenIO replaces io.sdk. Take ownership only once both hardware
-            // paths are ready; a failed setup must leave the stock io usable.
-            if (rootAvailable && displayStarted && inputStarted) {
-                if (!sdkGuardStarted) {
-                    sdkGuardStarted = root.watchSdkOwner(android.os.Process.myPid()).ok
-                }
-                if (sdkGuardStarted) {
-                    val takeover = root.freezeSdk()
-                    keepSdkFrozen = takeover.ok
-                    updateSdkCache()
-                    emitEvent("sdk_takeover") { put("ok", keepSdkFrozen) }
-                }
-            }
-            if (!audioInStarted) {
-                // The microphone is opened only while the visualiser is on
-                // screen: a capture session that runs even in clock mode
-                // competes with Alice for the mic and is the one thing that
-                // must never outlive the feature.
-                syncCaptureToMode()
-            }
+            if (openIoSelected) acquireDisplay() else releaseDisplay()
             // Output is opened on demand only (see playTone): an AudioTrack
             // that stays open for the whole service lifetime conflicts with
             // the loopback capture in the vendor HAL. audioOutStarted tracks
@@ -514,7 +501,7 @@ class QuasarService : Service(), ControlApi {
         }
     }
 
-    private fun restartPipelineNow() {
+    private fun restartPipelineNow(): Unit = synchronized(runtimeLock) {
         runCatching { input.stop() }
         runCatching { recorder.stop() }
         runCatching { speaker.stop() }
@@ -529,14 +516,12 @@ class QuasarService : Service(), ControlApi {
     private var audioRetryDelayMs = 0L
     private var nextAudioRetryAt = 0L
 
-    private fun maintenance() {
+    private fun maintenance(): Unit = synchronized(runtimeLock) {
         // The Visualizer effect can die when AudioFlinger recreates its output
         // thread (for example when a TV app switches streams). Retry with a
         // bounded backoff, and only while the visualiser is actually visible.
         val now = SystemClock.elapsedRealtime()
-        if (engine.mode == QuasarMode.OSCILLOSCOPE && !recorder.isRunning && micShare &&
-            !micPassthrough && now >= nextAudioRetryAt
-        ) {
+        if (wantsCapture() && !recorder.isRunning && now >= nextAudioRetryAt) {
             audioInStarted = recorder.start()
             if (audioInStarted) {
                 audioRetryDelayMs = 0L
@@ -759,8 +744,8 @@ class QuasarService : Service(), ControlApi {
         }
         // Mapped actions run on the worker thread: the input thread must stay
         // responsive, and some actions (root shell keyevents) take longer.
-        if (::inputActions.isInitialized) {
-            worker.execute { inputActions.onKey(event) }
+        if (::inputActions.isInitialized && keepSdkFrozen) {
+            worker.execute { if (keepSdkFrozen) inputActions.onKey(event) }
         }
     }
 
@@ -837,6 +822,10 @@ class QuasarService : Service(), ControlApi {
                 "auto",
                 JSONObject()
                     .put("enabled", autoEnabled)
+                    .put("detection", autoDetection)
+                    .put("silence_ms", silenceTimeoutMs)
+                    .put("signal_rms", soundActivity.rms(SystemClock.elapsedRealtime()))
+                    .put("silence_for_ms", soundActivity.silenceForMs(SystemClock.elapsedRealtime()) ?: JSONObject.NULL)
                     .put("playing", autoPlaying)
                     .put("effective", engine.mode.id)
                     .put("pending", autoPendingMode?.id ?: JSONObject.NULL)
@@ -904,6 +893,7 @@ class QuasarService : Service(), ControlApi {
             .put("display", JSONObject().put("started", displayStarted).put("info", display.info()))
             .put("input", JSONObject().put("started", inputStarted))
             .put("takeover", keepSdkFrozen && sdkFrozen)
+            .put("controller", if (openIoSelected) "openio" else "stock")
             .put(
                 "audio",
                 JSONObject()
@@ -1002,9 +992,11 @@ class QuasarService : Service(), ControlApi {
             .put("items", items)
     }
 
-    override fun frameRgb(): ByteArray = engine.snapshotFrame().toRgb888()
+    override fun frameRgb(): ByteArray = display.readScreen()
+        ?: if (keepSdkFrozen) engine.snapshotFrame().toRgb888() else ByteArray(1200)
 
-    override fun ringRgb(): ByteArray = engine.snapshotRing().toRgb888()
+    override fun ringRgb(): ByteArray = display.readRing()
+        ?: if (keepSdkFrozen) engine.snapshotRing().toRgb888() else ByteArray(72)
 
     override fun drawScreen(rgb888: ByteArray): Boolean {
         val ok = engine.drawCustomRgb(rgb888)
@@ -1024,6 +1016,7 @@ class QuasarService : Service(), ControlApi {
         if (mode.equals("auto", ignoreCase = true)) {
             autoEnabled = true
             settingsPrefs.edit().putBoolean("auto_enabled", true).apply()
+            worker.execute { syncCaptureToMode() }
             autoTick(force = true)
             updateNotification()
             emitEvent("mode_changed") {
@@ -1067,8 +1060,8 @@ class QuasarService : Service(), ControlApi {
      * it stops (survive inter-track gaps and radio ads). [force] from a user
      * action applies immediately.
      */
-    private fun autoTick(force: Boolean = false) {
-        if (!autoEnabled || !masterEnabled) return
+    private fun autoTick(force: Boolean = false): Unit = synchronized(autoLock) {
+        if (!autoEnabled || !masterEnabled || !keepSdkFrozen) return
         val now = SystemClock.elapsedRealtime()
         val probe = force || now - lastAutoProbeMs >= 15_000L
         if (probe) {
@@ -1077,7 +1070,11 @@ class QuasarService : Service(), ControlApi {
             // app keeps the clock on screen.
             autoPackages = playback.activePackages
         }
-        val playing = playback.currentState() == MediaState.PLAYING
+        val playing = if (autoDetection == "sound") {
+            soundActivity.isActive(now, silenceTimeoutMs.toLong())
+        } else {
+            playback.currentState() == MediaState.PLAYING
+        }
         autoPlaying = playing
         val want = if (playing) {
             when {
@@ -1099,7 +1096,7 @@ class QuasarService : Service(), ControlApi {
             return
         }
         val settleMs = when {
-            force -> 0L
+            force || autoDetection == "sound" -> 0L
             want == QuasarMode.OSCILLOSCOPE -> AUTO_MUSIC_SETTLE_MS
             engine.mode == QuasarMode.OSCILLOSCOPE -> AUTO_QUIET_SETTLE_MS
             else -> AUTO_OTHER_SETTLE_MS
@@ -1112,7 +1109,7 @@ class QuasarService : Service(), ControlApi {
         autoPendingMode = null
         applySelectionConfig()
         engine.setMode(want)
-        syncCaptureToMode()
+        worker.execute { syncCaptureToMode() }
         emitEvent("auto_mode") {
             put("playing", playing)
             put("mode", want.id)
@@ -1121,20 +1118,13 @@ class QuasarService : Service(), ControlApi {
         updateNotification()
     }
 
-    /**
-     * The mic is opened only for the visualiser. Clock, animation, test and
-     * off modes keep it closed so Alice always has a free microphone and this
-     * service never competes with the platform for the capture device.
-     *
-     * The capture is additionally gated by the user "share mic" switch and by
-     * a short pause right after an Alice activation (io.sdk needs a clean mic
-     * session for the wake-up).
-     */
-    private fun syncCaptureToMode() {
-        val wantCapture = micShare &&
-            !micPassthrough &&
-            engine.mode == QuasarMode.OSCILLOSCOPE &&
-            System.currentTimeMillis() >= alicePauseUntilMs
+    /** Sound detection must observe the output mix even while showing the clock. */
+    private fun wantsCapture(): Boolean = keepSdkFrozen && masterEnabled && micShare && !micPassthrough &&
+        (engine.mode == QuasarMode.OSCILLOSCOPE || (autoEnabled && autoDetection == "sound")) &&
+        System.currentTimeMillis() >= alicePauseUntilMs
+
+    private fun syncCaptureToMode(): Unit = synchronized(runtimeLock) {
+        val wantCapture = wantsCapture()
         if (wantCapture && !recorder.isRunning) {
             audioInStarted = recorder.start()
             if (audioInStarted) {
@@ -1148,6 +1138,7 @@ class QuasarService : Service(), ControlApi {
             }
         } else if (!wantCapture && recorder.isRunning) {
             runCatching { recorder.stop() }
+            soundActivity.reset()
             audioInStarted = false
             val reason = when {
                 !micShare -> "mic_share"
@@ -1164,35 +1155,82 @@ class QuasarService : Service(), ControlApi {
         updateStatusCache()
     }
 
-    override fun freezeSdk(): Boolean {
-        if (!rootAvailable) return false
-        keepSdkFrozen = true
-        val result = root.freezeSdk()
-        updateSdkCache()
-        emitEvent("sdk_freeze") {
-            put("ok", result.ok)
-            put("detail", result.message)
-            put("pids", JSONArray(sdkPids))
+    override fun freezeSdk(): Boolean = setController("openio")
+
+    override fun unfreezeSdk(): Boolean = setController("stock")
+
+    override fun setController(controller: String): Boolean = synchronized(runtimeLock) {
+        if (controller !in listOf("openio", "stock") || !rootAvailable) return false
+        val ok = if (controller == "openio") acquireDisplay() else releaseDisplay()
+        if (ok) {
+            openIoSelected = controller == "openio"
+            settingsPrefs.edit().putString("display_owner", controller).apply()
         }
         updateNotification()
-        return result.ok
+        updateStatusCache()
+        emitEvent("controller") { put("controller", controller); put("ok", ok) }
+        ok
     }
 
-    override fun unfreezeSdk(): Boolean {
-        keepSdkFrozen = false
+    /** No output is submitted until the hardware, recovery guard and STOP succeed. */
+    private fun acquireDisplay(): Boolean {
         if (!rootAvailable) return false
-        // Alice is about to need the microphone: release it first so the
-        // platform can hand the record session to io.sdk.
-        runCatching { recorder.stop() }
+        if (!displayStarted) displayStarted = display.start()
+        if (displayStarted && !inputStarted) inputStarted = input.start()
+        if (displayStarted && inputStarted && !sdkGuardStarted) {
+            sdkGuardStarted = root.watchSdkOwner(android.os.Process.myPid()).ok
+        }
+        if (displayStarted && inputStarted && sdkGuardStarted) {
+            val result = root.freezeSdk()
+            updateSdkCache()
+            keepSdkFrozen = result.ok && sdkFrozen
+            if (keepSdkFrozen) {
+                display.writesEnabled = true
+                mediaAnimations.setMasterEnabled(masterEnabled)
+                engine.repaintOutputs()
+                syncCaptureToMode()
+                return true
+            }
+        }
+        releaseDisplay()
+        return false
+    }
+
+    /** Drain/close our writer and release EVIOCGRAB before resuming stock io. */
+    private fun releaseDisplay(): Boolean {
+        keepSdkFrozen = false
+        display.writesEnabled = false
+        mediaAnimations.setMasterEnabled(false)
+        recorder.stop()
+        soundActivity.reset()
         audioInStarted = false
+        input.stop()
+        inputStarted = false
+        display.stop()
+        displayStarted = false
+        root.releaseSdkOwner()
+        sdkGuardStarted = false
         val result = root.unfreezeSdk()
         updateSdkCache()
-        emitEvent("sdk_unfreeze") {
-            put("ok", result.ok)
-            put("detail", result.message)
+        return result.ok && !sdkFrozen
+    }
+
+    override fun setAutoDetection(source: String?, silenceMs: Int?): Boolean {
+        if (source != null && source !in listOf("media", "sound")) return false
+        if (silenceMs != null && silenceMs !in 100..60000) return false
+        synchronized(autoLock) {
+            if (source != null && source != autoDetection) {
+                soundActivity.reset()
+                autoDetection = source
+            }
+            silenceMs?.let { silenceTimeoutMs = it }
+            autoPendingMode = null
+            settingsPrefs.edit().putString("auto_detection", autoDetection)
+                .putInt("auto_silence_ms", silenceTimeoutMs).apply()
         }
-        updateNotification()
-        return result.ok
+        worker.execute { syncCaptureToMode(); autoTick(force = true) }
+        emitEvent("auto_detection") { put("detection", autoDetection); put("silence_ms", silenceTimeoutMs) }
+        return true
     }
 
     override fun playTone(frequencyHz: Double, durationMs: Int): Boolean {
@@ -2065,7 +2103,7 @@ class QuasarService : Service(), ControlApi {
             engine.setMode(QuasarMode.OFF)
             syncCaptureToMode()
         }
-        if (::mediaAnimations.isInitialized) mediaAnimations.setMasterEnabled(enabled)
+        if (::mediaAnimations.isInitialized) mediaAnimations.setMasterEnabled(enabled && keepSdkFrozen)
         emitEvent("master") { put("enabled", enabled) }
         emitGeneralEvent()
         updateNotification()

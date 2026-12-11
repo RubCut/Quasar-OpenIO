@@ -8,20 +8,21 @@ let busy = false;
 let editing = new Set();
 let toastTimer;
 let events;
-let activePage = 'status';
+let activePage = 'overview';
 let revision = 0;
 
-const pages = { status: 'Состояние', clock: 'Часы', visualizer: 'Визуализатор', volume: 'Громкость' };
+const pages = { overview: 'Обзор', settings: 'Настройки' };
 function navigate(focus = false) {
-  const page = location.hash.slice(1);
-  activePage = Object.hasOwn(pages, page) ? page : 'status';
+  const oldPages = { status: 'overview', clock: 'settings', visualizer: 'settings', volume: 'overview' };
+  const hash = location.hash.slice(1);
+  const page = oldPages[hash] || hash;
+  activePage = Object.hasOwn(pages, page) ? page : 'overview';
   document.querySelectorAll('[data-view]').forEach(el => { el.hidden = el.dataset.view !== activePage; });
   document.querySelectorAll('[data-page]').forEach(el => {
     if (el.dataset.page === activePage) el.setAttribute('aria-current', 'page');
     else el.removeAttribute('aria-current');
   });
   $('pageTitle').textContent = pages[activePage];
-  $('breadcrumb').textContent = pages[activePage];
   document.title = `${pages[activePage]} · Quasar OpenIO`;
   if (focus) $('pageTitle').focus({ preventScroll: true });
 }
@@ -33,7 +34,7 @@ async function request(path, body) {
     headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
     cache: 'no-store',
-    signal: AbortSignal.timeout(6000),
+    signal: AbortSignal.timeout(12000),
   });
   const result = await response.json();
   if (!response.ok || result.ok === false) throw new Error(result.error || 'Станция не применила настройку');
@@ -44,7 +45,9 @@ function connection(connected) {
   online = connected;
   $('connection').textContent = connected ? 'На связи' : 'Нет связи';
   $('connection').classList.toggle('online', connected);
-  document.querySelectorAll('[data-mode], input, select, #volumeUp, #volumeDown').forEach(el => { el.disabled = !connected || busy; });
+  document.querySelectorAll('[data-mode], [data-controller], input, select, #volumeUp, #volumeDown').forEach(el => {
+    el.disabled = !connected || busy || (el.hasAttribute('data-mode') && state?.controller !== 'openio');
+  });
   if (!connected) $('previewState').textContent = 'Нет связи · последний кадр';
 }
 
@@ -57,9 +60,18 @@ function field(id, value, isCheck = false, force = false) {
 function render(status, force = false) {
   state = status;
   const r = status.render;
+  const stock = status.controller === 'stock';
+  const sound = status.auto.detection === 'sound';
   const volume = Math.round(status.audio.volume * 100);
   document.querySelectorAll('[data-mode]').forEach(el => el.setAttribute('aria-pressed', String(el.dataset.mode === status.mode)));
-  $('activeMode').textContent = status.mode === 'auto' ? `Авто · ${titles[status.mode_effective] || status.mode_effective}` : titles[status.mode] || status.mode;
+  document.querySelectorAll('[data-controller]').forEach(el => el.setAttribute('aria-pressed', String(el.dataset.controller === status.controller)));
+  $('activeMode').textContent = stock ? 'Штатный io' : status.mode === 'auto' ? `Авто · ${titles[status.mode_effective] || status.mode_effective}` : titles[status.mode] || status.mode;
+  $('ownerHint').textContent = stock ? 'Экран, кольцо и кнопки обслуживает штатный io. Алиса доступна. Панель OpenIO остаётся на связи.' : 'Экраном и кольцом управляет OpenIO. Штатный io приостановлен вместе с Алисой.';
+  $('modeHint').textContent = stock ? 'Переключите управление на OpenIO, чтобы выбрать режим.' : status.auto.detection === 'sound' ? `Авто: звук → визуализатор; ${status.auto.silence_ms / 1000} сек. тишины → часы.` : 'Авто: воспроизведение → визуализатор; пауза или остановка → часы.';
+  field('autoDetection', status.auto.detection, false, force);
+  field('silenceSeconds', status.auto.silence_ms / 1000, false, force);
+  $('silenceRow').hidden = !sound;
+  $('detectionHint').textContent = sound ? 'Визуализатор работает, пока слышен звук. После непрерывной тишины возвращаются часы.' : 'Используются сведения Android о воспроизведении. Короткие звуки и паузы между треками сглаживаются.';
   field('clockSize', r.clock_size, false, force);
   field('clockRingEnabled', r.clock_ring_enabled, true, force);
   field('visualizerRingEnabled', r.visualizer_ring_enabled, true, force);
@@ -79,17 +91,26 @@ function render(status, force = false) {
   field('volume', volume, false, force);
   if (!editing.has('volume')) $('volumeValue').textContent = volume;
   field('volumeFeedback', status.general.ring_volume.anim, true, force);
-  $('audioState').textContent = status.mode_effective !== 'oscilloscope' ? 'Включится вместе с визуализатором' : status.audio.capture ? `Звук подключён · ${r.scope_fps_actual} кадров/с` : 'Звук недоступен';
-  $('previewState').textContent = status.display.started ? 'Живой предпросмотр' : 'Экран недоступен';
-  $('deviceState').textContent = status.takeover && status.display.started && status.input.started ? 'OpenIO работает' : 'Оборудование недоступно';
+  $('audioState').textContent = stock ? 'Обработку звука выполняет штатный io' : status.audio.capture ? `Выходной звук подключён${sound && status.mode === 'auto' ? ' · обнаружение по звуку' : ''}` : 'Выходной звук сейчас не анализируется';
+  $('previewState').textContent = stock ? 'Штатный io · в реальном времени' : 'В реальном времени';
+  $('deviceState').textContent = stock ? 'Штатный io' : status.takeover && status.display.started && status.input.started ? 'OpenIO работает' : 'Нет управления';
+  $('stockState').textContent = status.sdk.frozen ? 'Приостановлен' : status.sdk.running ? 'Работает' : 'Не запущен';
+  $('playbackState').textContent = stock ? 'Под управлением штатного io' : !status.auto.enabled ? 'Ручной режим' : status.auto.playing ? (sound ? 'Есть звук' : 'Воспроизведение') : (sound ? 'Тишина' : 'Пауза / остановка');
+  $('detectionState').textContent = sound ? `По звуку · тишина ${status.auto.silence_ms / 1000} сек.` : 'По состоянию плеера';
+  $('rootState').textContent = status.root ? 'Разрешён' : 'Недоступен';
+  const minutes = Math.floor(status.uptime_ms / 60000);
+  $('uptime').textContent = minutes < 1 ? 'Меньше минуты' : minutes < 60 ? `${minutes} мин.` : `${Math.floor(minutes / 60)} ч. ${minutes % 60} мин.`;
   $('statusVolume').textContent = `${volume} %`;
-  $('statusRing').textContent = `Часы: ${r.clock_ring_enabled ? 'вкл.' : 'выкл.'} · Визуализатор: ${r.visualizer_ring_enabled ? 'вкл.' : 'выкл.'}`;
+  $('statusRing').textContent = stock ? 'Экран и кольцо штатного io' : `Экран ${r.screen_brightness} % · Кольцо ${r.ring_enabled ? `${r.ring_brightness} %` : 'выкл.'}`;
   $('version').textContent = status.version;
+  $('stationAddress').textContent = status.ip;
   const issues = [];
-  if (!status.display.started) issues.push('Нет доступа к экрану Станции. Проверьте root-доступ OpenIO.');
-  if (!status.input.started) issues.push('Не удалось подключить кольцо и пульт.');
-  if (!status.takeover) issues.push('OpenIO не получил управление у штатного io. Проверьте root-доступ.');
-  if (status.mode_effective === 'oscilloscope' && !status.audio.capture) issues.push(`Не удалось получить звук: ${status.audio.input_error || 'источник недоступен'}.`);
+  if (!stock) {
+    if (!status.display.started) issues.push('Нет доступа к экрану Станции. Проверьте root-доступ OpenIO.');
+    if (!status.input.started) issues.push('Не удалось подключить кольцо и пульт.');
+    if (!status.takeover) issues.push('OpenIO не получил управление у штатного io. Проверьте root-доступ.');
+    if (status.general.master && (status.mode_effective === 'oscilloscope' || (status.auto.enabled && sound)) && !status.audio.capture) issues.push(`Не удалось получить звук: ${status.audio.input_error || 'источник недоступен'}.`);
+  }
   $('error').textContent = issues.join(' ');
   $('error').hidden = !issues.length;
 }
@@ -133,6 +154,13 @@ document.querySelectorAll('[data-mode]').forEach(button => button.addEventListen
   }
   await change('/api/mode', { mode: button.dataset.mode });
 }));
+document.querySelectorAll('[data-controller]').forEach(button => button.addEventListener('click', () => change('/api/controller', { controller: button.dataset.controller })));
+$('autoDetection').addEventListener('change', () => change('/api/auto', { detection: $('autoDetection').value }));
+$('silenceSeconds').addEventListener('input', () => editing.add('silenceSeconds'));
+$('silenceSeconds').addEventListener('change', () => {
+  if (!$('silenceSeconds').reportValidity() || !$('silenceSeconds').value) return;
+  change('/api/auto', { silence_ms: Math.round(Number($('silenceSeconds').value) * 1000) });
+});
 for (const id of ['volume', 'sensitivity', 'screenBrightness', 'ringBrightness']) {
   $(id).addEventListener('input', () => {
     editing.add(id);
@@ -158,7 +186,7 @@ function drawMatrix(bytes) {
   ctx.clearRect(0, 0, 500, 320);
   for (let i = 0; i < 400; i++) {
     const rgb = bytes.slice(i * 3, i * 3 + 3);
-    ctx.fillStyle = rgb.some(v => v > 0) ? `rgb(${rgb.join(',')})` : '#19231d';
+    ctx.fillStyle = rgb.some(v => v > 0) ? `rgb(${rgb.join(',')})` : '#243147';
     ctx.beginPath();
     ctx.arc((i % 25) * 20 + 10, Math.floor(i / 25) * 20 + 10, 5.5, 0, Math.PI * 2);
     ctx.fill();
@@ -171,7 +199,7 @@ function drawRing(bytes) {
   for (let i = 0; i < 24; i++) {
     const angle = (i / 24) * Math.PI * 2 - Math.PI / 2;
     const rgb = bytes.slice(i * 3, i * 3 + 3);
-    ctx.fillStyle = rgb.some(v => v > 0) ? `rgb(${rgb.join(',')})` : '#303c34';
+    ctx.fillStyle = rgb.some(v => v > 0) ? `rgb(${rgb.join(',')})` : '#32425b';
     ctx.beginPath();
     ctx.arc(120 + Math.cos(angle) * 94, 120 + Math.sin(angle) * 94, 7, 0, Math.PI * 2);
     ctx.fill();
@@ -179,7 +207,7 @@ function drawRing(bytes) {
 }
 
 async function preview() {
-  if (!document.hidden && online && activePage === 'status') {
+  if (!document.hidden && online && activePage === 'overview') {
     try {
       const results = await Promise.all(['/api/frame.rgb', '/api/ring.rgb'].map(async path => {
         const response = await fetch(path, { cache: 'no-store', signal: AbortSignal.timeout(4000) });
@@ -202,7 +230,7 @@ function connectEvents() {
   events.onmessage = event => {
     const data = JSON.parse(event.data);
     if (inputNames.includes(data.event)) $('lastInput').textContent = `${data.device === 'event2' ? 'Кольцо' : 'Пульт'} · ${labels[data.event]}`;
-    if (data.event === 'volume_changed' && !busy) refresh().catch(() => connection(false));
+    if (['volume_changed', 'auto_mode', 'controller'].includes(data.event) && !busy) refresh().catch(() => connection(false));
   };
 }
 

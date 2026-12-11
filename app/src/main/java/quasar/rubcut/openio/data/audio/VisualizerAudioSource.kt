@@ -5,6 +5,8 @@ import android.os.SystemClock
 import android.util.Log
 import quasar.rubcut.openio.domain.model.AudioChunk
 import quasar.rubcut.openio.domain.port.AudioCapture
+import kotlin.math.pow
+import kotlin.math.sqrt
 
 /**
  * Playback capture through the platform Visualizer effect.
@@ -26,6 +28,7 @@ import quasar.rubcut.openio.domain.port.AudioCapture
 class VisualizerAudioSource(
     private val onChunk: (AudioChunk) -> Unit,
     private val targetRate: Int = 16_000,
+    private val onLevel: (Double, Long) -> Unit = { _, _ -> },
 ) : AudioCapture {
     private val lifecycle = Any()
 
@@ -76,6 +79,10 @@ class VisualizerAudioSource(
 
         try {
             val maxRate = Visualizer.getMaxCaptureRate()
+            val measureSignal = runCatching {
+                created.setMeasurementMode(Visualizer.MEASUREMENT_MODE_PEAK_RMS) == Visualizer.SUCCESS
+            }.getOrDefault(false)
+            val measurement = Visualizer.MeasurementPeakRms()
             Log.i(
                 TAG,
                 "mix=${captureRate}Hz maxCaptureRate=$maxRate mHz capture=$requested",
@@ -92,6 +99,21 @@ class VisualizerAudioSource(
                             Log.d(TAG, "waveform #$callbacks size=${waveform.size} rate=$samplingRate")
                         }
                         emit(waveform, if (samplingRate > 0) normalizeRate(samplingRate) else captureRate)
+                        // Measurements use the real signal level, independent
+                        // of the waveform normalisation used for drawing.
+                        val measured = measureSignal && runCatching {
+                            created.getMeasurementPeakRms(measurement) == Visualizer.SUCCESS
+                        }.getOrDefault(false)
+                        val rms = if (measured) {
+                            10.0.pow(measurement.mRms / 2000.0)
+                        } else {
+                            // Some effects only support 8-bit waveforms. Remove
+                            // DC and reject one-quantum dither in that fallback.
+                            val mean = waveform.sumOf { (it.toInt() and 255).toDouble() } / waveform.size
+                            val ac = sqrt(waveform.sumOf { val v = (it.toInt() and 255) - mean; v * v } / waveform.size) / 128
+                            if (ac > .012) ac else 0.0
+                        }
+                        onLevel(rms, SystemClock.elapsedRealtime())
                     }
 
                     override fun onFftDataCapture(

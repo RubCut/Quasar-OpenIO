@@ -28,9 +28,17 @@ def raw(path):
 
 s = json.loads(raw('/api/status'))
 assert s['ok'] and s['root'], 'OpenIO needs root permission in KernelSU'
-assert s['display']['started'], s['display']
-assert s['input']['started'], s['input']
-assert s['takeover'] and s['sdk']['frozen'], 'stock io is not suspended'
+stock = s['controller'] == 'stock'
+if stock:
+    assert not s['display']['started'] and not s['input']['started']
+    assert not s['takeover'] and not s['sdk']['frozen']
+    assert not s['audio']['capture'], 'stock io must own the hardware'
+else:
+    assert s['display']['started'], s['display']
+    assert s['input']['started'], s['input']
+    assert s['takeover'] and s['sdk']['frozen'], 'stock io is not suspended'
+assert s['auto']['detection'] in ('media', 'sound')
+assert 100 <= s['auto']['silence_ms'] <= 60000
 assert 0 <= s['audio']['volume_level'] <= s['audio']['volume_max']
 assert s['audio']['volume_max'] > 0
 assert 0 <= s['audio']['volume'] <= 1
@@ -42,16 +50,19 @@ if s['mode_effective'] in expected_ring:
 assert len(raw('/api/frame.rgb')) == 1200
 assert len(raw('/api/ring.rgb')) == 72
 assert raw('/api/frame.bmp').startswith(b'BM')
-if s['mode_effective'] == 'oscilloscope':
+sound_auto = s['auto']['enabled'] and s['auto']['detection'] == 'sound'
+if not stock and s['general']['master'] and (s['mode_effective'] == 'oscilloscope' or sound_auto):
     assert s['audio']['capture'], s['audio']['input_error']
 else:
-    assert not s['audio']['capture'], 'capture should be closed outside visualizer mode'
+    assert not s['audio']['capture'], 'capture should be closed when unused'
 html = raw('/').decode()
 js = raw('/app.js').decode()
 css = raw('/style.css').decode()
-for control in ['clockSize', 'sensitivity', 'volume', 'clockRingEnabled', 'visualizerRingEnabled', 'screenBrightness', 'ringBrightness', 'volumeFeedback']:
+for control in ['clockSize', 'sensitivity', 'volume', 'clockRingEnabled', 'visualizerRingEnabled', 'screenBrightness', 'ringBrightness', 'volumeFeedback', 'autoDetection', 'silenceSeconds']:
     assert f'id="{control}"' in html, control
 assert '/api/volume' in js and '/api/mode' in js
+assert '/api/controller' in js and '/api/auto' in js
+assert 'data-page="overview"' in html and 'data-page="settings"' in html
 assert '@media' in css
 assert '/api/mods' not in js and '/api/shell' not in js
 print(f'PASS: OpenIO {s["version"]}, root, io takeover, hardware, system volume, previews, capture lifecycle, web UI')

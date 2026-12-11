@@ -12,6 +12,8 @@ interface ControlApi {
     fun drawScreen(rgb888: ByteArray): Boolean
     fun drawRing(rgb888: ByteArray): Boolean
     fun setMode(mode: String): Boolean
+    fun setController(controller: String): Boolean
+    fun setAutoDetection(source: String?, silenceMs: Int?): Boolean
     fun freezeSdk(): Boolean
     fun unfreezeSdk(): Boolean
     fun playTone(frequencyHz: Double, durationMs: Int): Boolean

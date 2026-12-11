@@ -202,6 +202,11 @@ struct DisplayState {
         bool wasRunning = running.exchange(false, std::memory_order_acq_rel);
         cv.notify_all();
         if (thread.joinable()) thread.join();
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            screenDirty = false;
+            ringDirty = false;
+        }
         screenFb.closeDevice();
         ringFb.closeDevice();
         if (wasRunning) LOGI("display stopped");
@@ -312,6 +317,7 @@ Java_quasar_rubcut_openio_data_display_NativeDisplay_nativeSetScreen(JNIEnv* env
     env->GetIntArrayRegion(pixels, 0, length, reinterpret_cast<jint*>(copy.data()));
     {
         std::lock_guard<std::mutex> lock(g_display.mutex);
+        if (!g_display.running.load(std::memory_order_acquire)) return JNI_FALSE;
         g_display.screen = copy;
         g_display.screenDirty = true;
     }
@@ -328,6 +334,7 @@ Java_quasar_rubcut_openio_data_display_NativeDisplay_nativeSetRing(JNIEnv* env, 
     env->GetIntArrayRegion(pixels, 0, length, reinterpret_cast<jint*>(copy.data()));
     {
         std::lock_guard<std::mutex> lock(g_display.mutex);
+        if (!g_display.running.load(std::memory_order_acquire)) return JNI_FALSE;
         g_display.ring = copy;
         g_display.ringDirty = true;
     }
@@ -342,6 +349,55 @@ Java_quasar_rubcut_openio_data_display_NativeDisplay_nativeDisplayInfo(JNIEnv* e
              static_cast<int>(g_display.screenFb.var.xres), static_cast<int>(g_display.screenFb.var.yres),
              static_cast<int>(g_display.ringFb.var.xres), static_cast<int>(g_display.ringFb.var.yres));
     return env->NewStringUTF(buffer);
+}
+
+// Read the driver's current shadow buffer without unblanking or committing it.
+// This also previews the real stock io output while our writer is stopped.
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_quasar_rubcut_openio_data_display_NativeDisplay_nativeReadFrame(JNIEnv* env, jobject, jboolean ring) {
+    const int width = ring ? kRingSize : kScreenWidth;
+    const int height = ring ? 1 : kScreenHeight;
+    const char* path = ring ? "/dev/graphics/fb5" : "/dev/graphics/fb4";
+    int fd = ::open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return nullptr;
+    fb_var_screeninfo var{};
+    fb_fix_screeninfo fix{};
+    if (ioctl(fd, FBIOGET_VSCREENINFO, &var) < 0 || ioctl(fd, FBIOGET_FSCREENINFO, &fix) < 0 ||
+        var.xres < static_cast<unsigned>(width) || var.yres < static_cast<unsigned>(height) ||
+        (var.bits_per_pixel != 24 && var.bits_per_pixel != 32) ||
+        var.red.length == 0 || var.red.length > 8 || var.green.length == 0 || var.green.length > 8 ||
+        var.blue.length == 0 || var.blue.length > 8 ||
+        var.red.offset + var.red.length > var.bits_per_pixel ||
+        var.green.offset + var.green.length > var.bits_per_pixel ||
+        var.blue.offset + var.blue.length > var.bits_per_pixel) {
+        ::close(fd);
+        return nullptr;
+    }
+    const size_t bpp = var.bits_per_pixel / 8;
+    const size_t end = (static_cast<size_t>(var.yoffset) + height - 1) * fix.line_length +
+        (static_cast<size_t>(var.xoffset) + width) * bpp;
+    if (end > fix.smem_len) { ::close(fd); return nullptr; }
+    const auto* map = static_cast<const uint8_t*>(mmap(nullptr, fix.smem_len, PROT_READ, MAP_SHARED, fd, 0));
+    ::close(fd);
+    if (map == MAP_FAILED) return nullptr;
+    std::vector<jbyte> bytes(static_cast<size_t>(width) * height * 3);
+    size_t index = 0;
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const size_t offset = (static_cast<size_t>(var.yoffset) + y) * fix.line_length +
+                (static_cast<size_t>(var.xoffset) + x) * bpp;
+            uint32_t value = 0;
+            memcpy(&value, map + offset, bpp);
+            for (const auto& component : {var.red, var.green, var.blue}) {
+                const uint32_t mask = (1u << component.length) - 1;
+                bytes[index++] = static_cast<jbyte>(((value >> component.offset) & mask) * 255 / mask);
+            }
+        }
+    }
+    munmap(const_cast<uint8_t*>(map), fix.smem_len);
+    jbyteArray result = env->NewByteArray(static_cast<jsize>(bytes.size()));
+    if (result != nullptr) env->SetByteArrayRegion(result, 0, static_cast<jsize>(bytes.size()), bytes.data());
+    return result;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL

@@ -596,6 +596,11 @@ class QuasarEngine(
 
     fun snapshotRing(): RingFrame = synchronized(renderLock) { ringOutputFrame(lastRing) }
 
+    fun repaintOutputs() = synchronized(renderLock) {
+        drawScreen(lastFrame)
+        drawRing(lastRing)
+    }
+
     fun latestPcm(maxSamples: Int = 4096): ShortArray = pcm.snapshot(maxSamples)
 
     fun audioRms(): Double = pcm.rms(2048)

@@ -237,6 +237,12 @@ class HttpServer(
             path == "/api/frame" && request.method == "POST" -> postFrame(request)
             path == "/api/ring" && request.method == "POST" -> postRing(request)
             path == "/api/mode" -> postMode(request)
+            path == "/api/controller" && request.method == "GET" -> json(api.statusJson())
+            path == "/api/controller" -> postController(request)
+            path == "/api/auto" && request.method == "GET" -> json(
+                (JSONObject(api.statusJson()).getJSONObject("auto").put("ok", true)).toString(),
+            )
+            path == "/api/auto" -> postAuto(request)
             path == "/api/render" && request.method == "GET" -> renderJson()
             path == "/api/render" -> postRender(request)
             path == "/api/autostart" -> postAutostart(request)
@@ -346,6 +352,29 @@ class HttpServer(
         if (mode.isBlank()) return Result.Full(400, body = errorJson("mode is required"))
         val ok = api.setMode(mode)
         return json(JSONObject().put("ok", ok).put("mode", mode).toString())
+    }
+
+    private fun postController(request: Request): Result {
+        val controller = request.query["controller"] ?: bodyJson(request)?.optString("controller")
+        if (controller !in listOf("openio", "stock")) {
+            return Result.Full(400, body = errorJson("controller must be openio or stock"))
+        }
+        val ok = api.setController(controller!!)
+        return json(JSONObject(api.statusJson()).put("ok", ok).toString())
+    }
+
+    private fun postAuto(request: Request): Result {
+        val body = bodyJson(request)
+        val source = request.query["detection"] ?: body?.opt("detection")?.toString()
+        val timeout = request.query["silence_ms"] ?: body?.opt("silence_ms")?.toString()
+        val silenceMs = timeout?.toIntOrNull()
+        if ((source == null && timeout == null) || (source != null && source !in listOf("media", "sound")) ||
+            (timeout != null && (silenceMs == null || silenceMs !in 100..60000))
+        ) {
+            return Result.Full(400, body = errorJson("detection must be media or sound; silence_ms must be an integer in 100..60000"))
+        }
+        val ok = api.setAutoDetection(source, silenceMs)
+        return json(JSONObject(api.statusJson()).getJSONObject("auto").put("ok", ok).toString())
     }
 
     private fun renderJson(): Result {

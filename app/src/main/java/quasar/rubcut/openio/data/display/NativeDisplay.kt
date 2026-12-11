@@ -12,6 +12,8 @@ import quasar.rubcut.openio.domain.port.ScreenOutput
  * newest frame, so a slow panel can never block the render loop.
  */
 class NativeDisplay : ScreenOutput, RingOutput {
+    @Volatile
+    var writesEnabled: Boolean = false
     private val loaded: Boolean = try {
         System.loadLibrary("quasar_native")
         true
@@ -23,15 +25,23 @@ class NativeDisplay : ScreenOutput, RingOutput {
     fun start(): Boolean = loaded && runCatching { nativeStartDisplay() }.getOrDefault(false)
 
     fun stop() {
+        writesEnabled = false
         if (!loaded) return
         runCatching { nativeStopDisplay() }
     }
 
     override fun drawScreen(frame: ScreenFrame): Boolean =
-        loaded && runCatching { nativeSetScreen(frame.pixels) }.getOrDefault(false)
+        loaded && writesEnabled && runCatching { nativeSetScreen(frame.pixels) }.getOrDefault(false)
 
     override fun drawRing(frame: RingFrame): Boolean =
-        loaded && runCatching { nativeSetRing(frame.pixels) }.getOrDefault(false)
+        loaded && writesEnabled && runCatching { nativeSetRing(frame.pixels) }.getOrDefault(false)
+
+    fun readScreen(): ByteArray? = readFrame(false, ScreenFrame.RGB888_BYTES)
+
+    fun readRing(): ByteArray? = readFrame(true, RingFrame.RGB888_BYTES)
+
+    private fun readFrame(ring: Boolean, size: Int): ByteArray? =
+        if (loaded) runCatching { nativeReadFrame(ring)?.takeIf { it.size == size } }.getOrNull() else null
 
     fun info(): String = if (!loaded) "native unavailable" else runCatching { nativeDisplayInfo() }.getOrDefault("unknown")
 
@@ -40,6 +50,7 @@ class NativeDisplay : ScreenOutput, RingOutput {
     private external fun nativeSetScreen(pixels: IntArray): Boolean
     private external fun nativeSetRing(pixels: IntArray): Boolean
     private external fun nativeDisplayInfo(): String
+    private external fun nativeReadFrame(ring: Boolean): ByteArray?
 
     companion object {
         private const val TAG = "QuasarDisplay"

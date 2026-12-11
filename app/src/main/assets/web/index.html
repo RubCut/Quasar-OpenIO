@@ -3,104 +3,97 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#253649">
-  <title>Состояние · Quasar OpenIO</title>
+  <meta name="theme-color" content="#f6f8fb">
+  <title>Обзор · Quasar OpenIO</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#content">К содержимому</a>
   <header class="topbar">
-    <a class="brand" href="#status">Quasar <span>OpenIO</span></a>
+    <a class="brand" href="#overview"><span class="brand-mark" aria-hidden="true">Q</span><span>Quasar <b>OpenIO</b></span></a>
     <span id="connection" class="connection" role="status">Подключение…</span>
   </header>
-  <div class="layout">
-    <aside class="sidebar">
-      <div class="nav-heading">СТАНЦИЯ МАКС</div>
-      <nav aria-label="Разделы панели">
-        <a href="#status" data-page="status" aria-current="page">Состояние</a>
-        <a href="#clock" data-page="clock">Часы</a>
-        <a href="#visualizer" data-page="visualizer">Визуализатор</a>
-        <a href="#volume" data-page="volume">Громкость</a>
-      </nav>
-      <p class="sidebar-note">Управление экраном<br>и световым кольцом</p>
-    </aside>
-    <main id="content">
-      <div class="breadcrumb">Станция Макс <span aria-hidden="true">/</span> <span id="breadcrumb">Состояние</span></div>
-      <div class="page-heading"><h1 id="pageTitle" tabindex="-1">Состояние</h1><span class="save-note">Настройки сохраняются сразу</span></div>
-      <div id="error" class="error" role="alert" hidden></div>
+  <main id="content">
+    <div class="page-heading"><div><p class="eyebrow">Яндекс Станция Макс</p><h1 id="pageTitle" tabindex="-1">Обзор</h1></div><nav aria-label="Разделы панели"><a href="#overview" data-page="overview" aria-current="page">Обзор</a><a href="#settings" data-page="settings">Настройки</a></nav></div>
+    <div id="error" class="error" role="alert" hidden></div>
 
-      <div data-view="status">
-        <section class="panel" aria-labelledby="overviewTitle">
-          <h2 id="overviewTitle">Обзор</h2>
+    <div data-view="overview">
+      <div class="overview-grid">
+        <section class="panel preview-panel" aria-labelledby="previewTitle">
+          <div class="panel-heading"><h2 id="previewTitle">Сейчас на Станции</h2><span id="previewState" class="muted">Ожидание</span></div>
+          <div class="preview-content">
+            <figure><canvas id="matrix" width="500" height="320" role="img" aria-label="Живой предпросмотр экрана Станции"></canvas><figcaption>Экран <span>25 × 16</span></figcaption></figure>
+            <figure><canvas id="ring" width="240" height="240" role="img" aria-label="Живой предпросмотр светового кольца"></canvas><figcaption>Кольцо <span>24 светодиода</span></figcaption></figure>
+          </div>
+          <div class="preview-footer"><span id="activeMode">—</span><span id="statusRing">—</span></div>
+        </section>
+
+        <section class="panel" aria-labelledby="stationTitle">
+          <h2 id="stationTitle">Состояние</h2>
           <dl class="status-table">
-            <div><dt>Устройство</dt><dd>Яндекс Станция Макс</dd></div>
-            <div><dt>Управление экраном</dt><dd id="deviceState">Подключение…</dd></div>
-            <div><dt>Текущий режим</dt><dd id="activeMode">—</dd></div>
-            <div><dt>Системная громкость</dt><dd id="statusVolume">—</dd></div>
-            <div><dt>Световое кольцо</dt><dd id="statusRing">—</dd></div>
+            <div><dt>Управление</dt><dd id="deviceState">Подключение…</dd></div>
+            <div><dt>Штатный io</dt><dd id="stockState">—</dd></div>
+            <div><dt>Воспроизведение</dt><dd id="playbackState">—</dd></div>
+            <div><dt>Обнаружение</dt><dd id="detectionState">—</dd></div>
+            <div><dt>Громкость</dt><dd id="statusVolume">—</dd></div>
+            <div><dt>Root</dt><dd id="rootState">—</dd></div>
+            <div><dt>Время работы</dt><dd id="uptime">—</dd></div>
           </dl>
         </section>
-        <section class="panel" aria-labelledby="displayTitle">
-          <h2 id="displayTitle">Экран и кольцо</h2>
-          <div class="form-row">
-            <span class="field-label" id="modeLabel">Режим экрана</span>
-            <div class="field-body">
-              <div class="segments" role="group" aria-labelledby="modeLabel">
-                <button data-mode="auto" aria-pressed="false" disabled>Авто</button><button data-mode="clock" aria-pressed="false" disabled>Часы</button><button data-mode="oscilloscope" aria-pressed="false" disabled>Визуализатор</button><button data-mode="off" aria-pressed="false" disabled>Выключен</button>
-              </div>
-              <p class="hint">Авто: музыка → визуализатор, пауза → часы. Кольцо следует настройке текущего режима.</p>
-            </div>
-          </div>
-          <div class="form-row"><label class="field-label" for="screenBrightness">Яркость экрана</label><div class="field-body"><div class="range-field"><input id="screenBrightness" type="range" min="0" max="100" step="1" value="100" disabled><output id="screenBrightnessValue" for="screenBrightness">—</output></div><p class="hint">Для часов, визуализатора и анимаций. При 0 % экран тёмный.</p></div></div>
-          <div class="form-row"><label class="field-label" for="ringBrightness">Яркость кольца</label><div class="field-body"><div class="range-field"><input id="ringBrightness" type="range" min="0" max="100" step="1" value="100" disabled><output id="ringBrightnessValue" for="ringBrightness">—</output></div><p class="hint">Независимо от экрана. Включение кольца задаётся отдельно в настройках часов и визуализатора.</p></div></div>
-          <div class="form-row">
-            <label class="field-label" for="ringColor">Цвет кольца</label>
-            <div class="field-body"><div class="color-field"><input id="ringColor" type="color" value="#66d9ff" disabled><output id="ringColorValue" for="ringColor">#66D9FF</output></div><p class="hint">Общий цвет для часов, визуализатора и индикации громкости.</p></div>
-          </div>
+
+        <section class="panel" aria-labelledby="ownerTitle">
+          <h2 id="ownerTitle">Кто управляет экраном</h2>
+          <div class="panel-body"><div class="segments owner-switch" role="group" aria-labelledby="ownerTitle"><button data-controller="openio" aria-pressed="false" disabled>OpenIO</button><button data-controller="stock" aria-pressed="false" disabled>Штатный io</button></div><p id="ownerHint" class="hint">Ожидание состояния Станции.</p></div>
         </section>
-        <section class="panel" aria-labelledby="previewTitle">
-          <div class="panel-heading"><h2 id="previewTitle">Предпросмотр</h2><span id="previewState" class="muted">Ожидание</span></div>
-          <div class="preview-content">
-            <figure><canvas id="matrix" width="500" height="320" role="img" aria-label="Живой предпросмотр экрана Станции"></canvas><figcaption>Экран · 25 × 16</figcaption></figure>
-            <figure><canvas id="ring" width="240" height="240" role="img" aria-label="Живой предпросмотр светового кольца"></canvas><figcaption>Кольцо · 24 светодиода</figcaption></figure>
-          </div>
+
+        <section class="panel" aria-labelledby="modeTitle">
+          <h2 id="modeTitle">Режим OpenIO</h2>
+          <div class="panel-body"><div class="segments mode-switch" role="group" aria-labelledby="modeTitle"><button data-mode="auto" aria-pressed="false" disabled>Авто</button><button data-mode="clock" aria-pressed="false" disabled>Часы</button><button data-mode="oscilloscope" aria-pressed="false" disabled>Визуализатор</button><button data-mode="off" aria-pressed="false" disabled>Выключен</button></div><p id="modeHint" class="hint">В «Авто» экран переключается между часами и визуализатором.</p></div>
         </section>
       </div>
+      <section class="panel" aria-labelledby="volumeTitle">
+        <div class="panel-heading"><h2 id="volumeTitle">Громкость</h2><span class="muted">Общая для кольца, пульта и панели</span></div>
+        <div class="panel-body"><div class="range-field volume-field"><button id="volumeDown" aria-label="Уменьшить громкость на один шаг" disabled>−</button><input id="volume" type="range" min="0" max="100" step="1" value="0" aria-label="Системная громкость" disabled><button id="volumeUp" aria-label="Увеличить громкость на один шаг" disabled>+</button><span class="volume-value"><output id="volumeValue" for="volume">—</output> %</span></div><p id="lastInput" class="hint" aria-live="polite">Поверните кольцо или нажмите кнопку пульта</p></div>
+      </section>
+    </div>
 
-      <div data-view="clock" hidden>
-        <p class="page-description">Отображение времени на экране Станции.</p>
+    <div data-view="settings" hidden>
+      <p class="page-description">Параметры OpenIO. Изменения применяются и сохраняются сразу.</p>
+      <div class="settings-grid">
+        <section class="panel settings-wide" aria-labelledby="autoTitle">
+          <h2 id="autoTitle">Автоматическое переключение</h2>
+          <div class="form-row"><label class="field-label" for="autoDetection">Определять воспроизведение</label><div class="field-body"><select id="autoDetection" disabled><option value="media">По состоянию плеера</option><option value="sound">По звуку</option></select><p id="detectionHint" class="hint">По состоянию плеера: используются сведения Android о воспроизведении.</p></div></div>
+          <div id="silenceRow" class="form-row" hidden><label class="field-label" for="silenceSeconds">Вернуться к часам после тишины</label><div class="field-body"><div class="number-field"><input id="silenceSeconds" type="number" min="0.1" max="60" step="0.1" value="1" inputmode="decimal" disabled><span>сек.</span></div><p class="hint">Звук включает визуализатор сразу. Паузы короче этого времени его не выключают. От 0,1 до 60 секунд.</p></div></div>
+          <div class="form-row"><span class="field-label">Источник звука</span><div class="field-body"><span id="audioState">Ожидание</span><p class="hint">Анализируется воспроизводимый звук Станции. Микрофон не используется.</p></div></div>
+        </section>
+
+        <section class="panel settings-wide" aria-labelledby="brightnessTitle">
+          <h2 id="brightnessTitle">Экран и кольцо</h2>
+          <div class="form-row"><label class="field-label" for="screenBrightness">Яркость экрана</label><div class="field-body"><div class="range-field"><input id="screenBrightness" type="range" min="0" max="100" step="1" value="100" disabled><output id="screenBrightnessValue" for="screenBrightness">—</output></div></div></div>
+          <div class="form-row"><label class="field-label" for="ringBrightness">Яркость кольца</label><div class="field-body"><div class="range-field"><input id="ringBrightness" type="range" min="0" max="100" step="1" value="100" disabled><output id="ringBrightnessValue" for="ringBrightness">—</output></div><p class="hint">0 % гасит выбранный элемент. Яркость не включает отключённое кольцо.</p></div></div>
+          <div class="form-row"><label class="field-label" for="ringColor">Цвет кольца</label><div class="field-body"><div class="color-field"><input id="ringColor" type="color" value="#66d9ff" disabled><output id="ringColorValue" for="ringColor">#66D9FF</output></div></div></div>
+        </section>
+
         <section class="panel" aria-labelledby="clockTitle">
-          <h2 id="clockTitle">Настройки часов</h2>
+          <h2 id="clockTitle">Часы</h2>
           <div class="form-row"><label class="field-label" for="clockSize">Размер цифр</label><div class="field-body"><select id="clockSize" disabled><option value="large">Крупные</option><option value="middle">Средние</option><option value="small">Мелкие</option></select></div></div>
-          <div class="form-row"><span class="field-label">Световое кольцо</span><div class="field-body"><label class="checkbox" for="clockRingEnabled"><input id="clockRingEnabled" type="checkbox" disabled>Показывать секунды на кольце</label><p class="hint">Действует в режиме часов, в том числе при автоматическом переключении.</p></div></div>
+          <div class="form-row"><span class="field-label">Кольцо в режиме часов</span><div class="field-body"><label class="checkbox" for="clockRingEnabled"><input id="clockRingEnabled" type="checkbox" disabled><span>Показывать секунды</span></label></div></div>
         </section>
-      </div>
 
-      <div data-view="visualizer" hidden>
-        <p class="page-description">Живая волна воспроизводимого звука.</p>
         <section class="panel" aria-labelledby="visualizerTitle">
-          <h2 id="visualizerTitle">Настройки визуализатора</h2>
-          <div class="form-row"><label class="field-label" for="sensitivity">Чувствительность</label><div class="field-body"><div class="range-field"><input id="sensitivity" type="range" min="0.25" max="8" step="0.25" value="1" disabled><output id="sensitivityValue" for="sensitivity">—</output></div><p class="hint">Увеличьте, если волна слишком маленькая.</p></div></div>
+          <h2 id="visualizerTitle">Визуализатор</h2>
+          <div class="form-row"><label class="field-label" for="sensitivity">Чувствительность</label><div class="field-body"><div class="range-field"><input id="sensitivity" type="range" min="0.25" max="8" step="0.25" value="1" disabled><output id="sensitivityValue" for="sensitivity">—</output></div></div></div>
           <div class="form-row"><label class="field-label" for="fps">Частота кадров</label><div class="field-body"><select id="fps" disabled><option value="20">20 кадров/с</option><option value="30">30 кадров/с</option><option value="50">50 кадров/с</option></select></div></div>
-          <div class="form-row"><label class="field-label" for="smooth">Затухание волны</label><div class="field-body"><select id="smooth" disabled><option value="0">Мгновенно</option><option value="500">0,5 секунды</option><option value="1500">1,5 секунды</option><option value="3000">3 секунды</option></select><p class="hint">Как быстро волна исчезает после остановки звука.</p></div></div>
-          <div class="form-row"><span class="field-label">Световое кольцо</span><div class="field-body"><label class="checkbox" for="visualizerRingEnabled"><input id="visualizerRingEnabled" type="checkbox" disabled>Показывать уровень звука на кольце</label><p class="hint">Настраивается независимо от кольца часов. Действует и в режиме «Авто».</p></div></div>
-          <div class="form-row"><span class="field-label">Источник звука</span><div class="field-body"><span id="audioState">Ожидание состояния звука</span></div></div>
+          <div class="form-row"><label class="field-label" for="smooth">Затухание волны</label><div class="field-body"><select id="smooth" disabled><option value="0">Мгновенно</option><option value="500">0,5 секунды</option><option value="1500">1,5 секунды</option><option value="3000">3 секунды</option></select><p class="hint">Влияет на рисунок волны. Время тишины для «Авто» задаётся отдельно.</p></div></div>
+          <div class="form-row"><span class="field-label">Кольцо в режиме визуализатора</span><div class="field-body"><label class="checkbox" for="visualizerRingEnabled"><input id="visualizerRingEnabled" type="checkbox" disabled><span>Показывать уровень звука</span></label></div></div>
         </section>
-      </div>
 
-      <div data-view="volume" hidden>
-        <p class="page-description">Общая громкость Станции для веб-панели, поворотного кольца и пульта.</p>
-        <section class="panel" aria-labelledby="volumeTitle">
-          <h2 id="volumeTitle">Настройки громкости</h2>
-          <div class="form-row"><label class="field-label" for="volume">Уровень громкости</label><div class="field-body"><div class="range-field volume-field"><button id="volumeDown" aria-label="Уменьшить громкость на один шаг" disabled>−</button><input id="volume" type="range" min="0" max="100" step="1" value="0" disabled><button id="volumeUp" aria-label="Увеличить громкость на один шаг" disabled>+</button><span class="volume-value"><output id="volumeValue" for="volume">—</output> %</span></div></div></div>
-          <div class="form-row"><span class="field-label">Индикация громкости</span><div class="field-body"><label class="checkbox" for="volumeFeedback"><input id="volumeFeedback" type="checkbox" disabled>Показывать анимацию при изменении</label><p class="hint">Короткая анимация на экране и уровень на кольце. Если кольцо выключено для текущего режима, оно останется тёмным.</p></div></div>
-          <div class="form-row"><span class="field-label">Последнее действие</span><div class="field-body"><span id="lastInput" aria-live="polite">Поверните кольцо или нажмите кнопку пульта</span></div></div>
-        </section>
+        <section class="panel settings-wide" aria-labelledby="feedbackTitle"><h2 id="feedbackTitle">Индикация громкости</h2><div class="form-row"><span class="field-label">При изменении громкости</span><div class="field-body"><label class="checkbox" for="volumeFeedback"><input id="volumeFeedback" type="checkbox" disabled><span>Показывать анимацию на экране и кольце</span></label><p class="hint">Кольцо остаётся тёмным, если отключено для текущего режима.</p></div></div></section>
       </div>
-      <footer><span>Quasar OpenIO <span id="version"></span></span><span>Станция Макс</span></footer>
-    </main>
-  </div>
+    </div>
+    <footer><span>Quasar OpenIO <span id="version"></span></span><span id="stationAddress">Локальная панель Станции</span></footer>
+  </main>
   <div id="toast" class="toast" role="status" hidden>Сохранено</div>
 </body>
 </html>
