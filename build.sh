@@ -2,9 +2,15 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SDK="${ANDROID_SDK_ROOT:-/home/rubcut/pd-work/AndroidTools/toolchain/sdk}"
-NDK="${ANDROID_NDK_ROOT:-/home/rubcut/android-ndk-r26d}"
-JAVA_HOME="${JAVA_HOME:-/home/rubcut/.jdks/temurin-17}"
+SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+if [ -z "$SDK" ] && [ -f "$ROOT/local.properties" ]; then
+    SDK="$(sed -n 's/^sdk.dir=//p' "$ROOT/local.properties")"
+fi
+SDK="${SDK:-$HOME/Android/Sdk}"
+NDK="${ANDROID_NDK_ROOT:-$SDK/ndk/28.2.13676358}"
+if [ -z "${JAVA_HOME:-}" ] && [ -d "$HOME/.jdks/temurin-17" ]; then
+    export JAVA_HOME="$HOME/.jdks/temurin-17"
+fi
 CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang"
 LAUNCHER="$ROOT/app/src/main/assets/launcher/quasar-openio-launcher"
 APK_OUT="$ROOT/app/build/outputs/apk/debug/app-debug.apk"
@@ -13,7 +19,10 @@ DIST="$ROOT/dist"
 export ANDROID_SDK_ROOT="$SDK"
 export ANDROID_HOME="$SDK"
 export ANDROID_NDK_ROOT="$NDK"
-export JAVA_HOME
+if [ ! -x "$CC" ]; then
+    echo "Android NDK compiler missing: $CC (set ANDROID_NDK_ROOT)" >&2
+    exit 1
+fi
 
 echo "== launcher =="
 mkdir -p "$(dirname "$LAUNCHER")"
@@ -25,7 +34,8 @@ sha256sum "$LAUNCHER"
 
 echo "== domain tests + debug APK =="
 cd "$ROOT"
-./gradlew --no-daemon :domain:test :app:assembleDebug
+NDK_VERSION="$(sed -n 's/^Pkg.Revision *= *//p' "$NDK/source.properties")"
+./gradlew --no-daemon "-Pquasar.ndkVersion=$NDK_VERSION" :domain:test :app:assembleDebug "$@"
 
 echo "== dist =="
 mkdir -p "$DIST"

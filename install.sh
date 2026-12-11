@@ -2,7 +2,15 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SERIAL="${ADB_SERIAL:-${1:-192.168.1.64:5555}}"
+SERIAL="${ADB_SERIAL:-${1:-}}"
+if [ -z "$SERIAL" ]; then
+    mapfile -t DEVICES < <(adb devices | awk 'NR > 1 && $2 == "device" {print $1}')
+    if [ "${#DEVICES[@]}" -ne 1 ]; then
+        echo "Set ADB_SERIAL to your Station (exactly one connected device is required)." >&2
+        exit 1
+    fi
+    SERIAL="${DEVICES[0]}"
+fi
 APK="${APK_PATH:-$ROOT/dist/quasar-openio-debug.apk}"
 PKG="quasar.rubcut.openio"
 
@@ -26,7 +34,7 @@ adb_s shell "am stopservice -n $PKG/.service.QuasarService" >/dev/null 2>&1 || t
 adb_s shell "am force-stop $PKG" >/dev/null 2>&1 || true
 
 echo "== install =="
-adb_s install -r -d "$APK"
+adb_s install -r "$APK"
 
 echo "== launch setup =="
 adb_s shell "am start -n $PKG/.MainActivity --ez setup true"

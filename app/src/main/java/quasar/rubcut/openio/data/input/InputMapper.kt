@@ -41,8 +41,8 @@ object InputMapper {
                 else -> null
             }
             "event2" -> when {
-                type == EV_KEY && code == KEY_PAGEUP && value == 1 -> InputKey.VOLUME_UP
-                type == EV_KEY && code == KEY_PAGEDOWN && value == 1 -> InputKey.VOLUME_DOWN
+                type == EV_KEY && code == KEY_PAGEUP && value in 1..2 -> InputKey.VOLUME_UP
+                type == EV_KEY && code == KEY_PAGEDOWN && value in 1..2 -> InputKey.VOLUME_DOWN
                 type == EV_REL && code == 7 && value > 0 -> InputKey.VOLUME_UP
                 type == EV_REL && code == 7 && value < 0 -> InputKey.VOLUME_DOWN
                 else -> null
@@ -50,7 +50,7 @@ object InputMapper {
             "event4" -> when {
                 // Only key presses and switch transitions matter for the remote.
                 type != EV_KEY && type != EV_SW -> null
-                value != 1 && type != EV_SW -> null
+                value != 1 && !(value == 2 && code in listOf(KEY_VOLUMEUP, KEY_VOLUMEDOWN)) && type != EV_SW -> null
                 else -> when (code) {
                     KEY_HOME -> InputKey.REMOTE_HOME
                     KEY_BACK -> InputKey.REMOTE_BACK

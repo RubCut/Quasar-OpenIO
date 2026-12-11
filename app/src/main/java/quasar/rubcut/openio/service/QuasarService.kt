@@ -21,6 +21,7 @@ import quasar.rubcut.openio.R
 import quasar.rubcut.openio.data.anim.AnimationStore
 import quasar.rubcut.openio.data.audio.VisualizerAudioSource
 import quasar.rubcut.openio.data.audio.AudioTrackSink
+import quasar.rubcut.openio.data.audio.SystemVolume
 import quasar.rubcut.openio.data.display.NativeDisplay
 import quasar.rubcut.openio.data.display.NativeStockFrames
 import quasar.rubcut.openio.data.input.NativeInput
@@ -73,6 +74,7 @@ class QuasarService : Service(), ControlApi {
     private lateinit var mic: MicHub
     private lateinit var recorder: VisualizerAudioSource
     private lateinit var speaker: AudioTrackSink
+    private lateinit var systemVolume: SystemVolume
     private lateinit var root: RootManager
     private lateinit var events: EventHub
     private lateinit var http: HttpServer
@@ -201,6 +203,8 @@ class QuasarService : Service(), ControlApi {
     @Volatile
     private var autostartInstalled = false
 
+    private var sdkGuardStarted = false
+
     private val settingsPrefs by lazy { getSharedPreferences("quasar_settings", MODE_PRIVATE) }
 
     /** Boot autostart is on by default and can be toggled at runtime. */
@@ -249,7 +253,7 @@ class QuasarService : Service(), ControlApi {
         engine.setIdleAnimation(selectedIdle)
         engine.setRingOrigin(settings.ringOrigin)
         engine.setScopeBand(ScopeBand.fromId(settings.scopeBand))
-        autoEnabled = settingsPrefs.getBoolean("auto_enabled", false)
+        autoEnabled = settingsPrefs.getBoolean("auto_enabled", true)
         applySelectionConfig()
         if (!autoEnabled) engine.setMode(restoredMode())
         playback = PlaybackMonitor(this)
@@ -281,6 +285,10 @@ class QuasarService : Service(), ControlApi {
         toneExecutor = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "quasar-tone").apply { isDaemon = true }
         }
+        systemVolume = SystemVolume(this) { percent ->
+            if (!worker.isShutdown) worker.execute { inputActions.onSystemVolumeChanged(percent) }
+        }
+        systemVolume.start()
         mediaAnimations = MediaAnimations(this, engine, animations, settingsPrefs, worker) { name, body ->
             emitEvent(name, body)
         }
@@ -367,6 +375,8 @@ class QuasarService : Service(), ControlApi {
     override fun onDestroy() {
         serviceRunning = false
         instance = null
+        if (::systemVolume.isInitialized) runCatching { systemVolume.stop() }
+        if (::root.isInitialized) runCatching { root.releaseSdkOwner() }
         runCatching { scheduler.shutdownNow() }
         runCatching { worker.shutdownNow() }
         runCatching { toneExecutor.shutdownNow() }
@@ -443,17 +453,7 @@ class QuasarService : Service(), ControlApi {
                     runCatching { root.removeAutostart() }
                     autostartInstalled = false
                 }
-                keepSdkFrozen = false
-                // io.sdk is Alice's microphone and media bridge. It must stay
-                // unfrozen by default; freezing it silently broke voice input.
-                val thawed = root.unfreezeSdk()
-                applyStoredMicPassthrough()
                 updateSdkCache()
-                emitEvent("sdk_unfrozen") {
-                    put("ok", thawed.ok)
-                    put("detail", thawed.message.take(300))
-                    put("pids", JSONArray(sdkPids))
-                }
                 // Keep the launcher alias enabled: hiding it makes the app
                 // impossible to start from the station UI if the service dies.
             } else {
@@ -470,6 +470,19 @@ class QuasarService : Service(), ControlApi {
             if (!inputStarted) {
                 inputStarted = input.start()
                 emitEvent("input_device") { put("ok", inputStarted) }
+            }
+            // OpenIO replaces io.sdk. Take ownership only once both hardware
+            // paths are ready; a failed setup must leave the stock io usable.
+            if (rootAvailable && displayStarted && inputStarted) {
+                if (!sdkGuardStarted) {
+                    sdkGuardStarted = root.watchSdkOwner(android.os.Process.myPid()).ok
+                }
+                if (sdkGuardStarted) {
+                    val takeover = root.freezeSdk()
+                    keepSdkFrozen = takeover.ok
+                    updateSdkCache()
+                    emitEvent("sdk_takeover") { put("ok", keepSdkFrozen) }
+                }
             }
             if (!audioInStarted) {
                 // The microphone is opened only while the visualiser is on
@@ -743,11 +756,6 @@ class QuasarService : Service(), ControlApi {
             put("code", event.code)
             put("value", event.value)
         }
-        // An explicit freeze is a maintenance action; the Alice button must
-        // always be able to wake io.sdk because it owns the microphone path.
-        if (event.key == InputKey.ALICE && keepSdkFrozen) {
-            worker.execute { runCatching { unfreezeSdk() } }
-        }
         // Mapped actions run on the worker thread: the input thread must stay
         // responsive, and some actions (root shell keyevents) take longer.
         if (::inputActions.isInitialized) {
@@ -890,13 +898,16 @@ class QuasarService : Service(), ControlApi {
             )
             .put("display", JSONObject().put("started", displayStarted).put("info", display.info()))
             .put("input", JSONObject().put("started", inputStarted))
+            .put("takeover", keepSdkFrozen && sdkFrozen)
             .put(
                 "audio",
                 JSONObject()
                     .put("capture", recorder.isRunning)
                     .put("capture_source", "visualizer-mix")
                     .put("output", speaker.isStarted())
-                    .put("volume", speaker.volume())
+                    .put("volume", systemVolume.normalized().toDouble())
+                    .put("volume_level", systemVolume.level())
+                    .put("volume_max", systemVolume.max())
                     .put("input_error", recorder.lastError ?: "")
                     .put("output_error", speaker.lastError ?: ""),
             )
@@ -928,7 +939,8 @@ class QuasarService : Service(), ControlApi {
                     .put(
                         "ring_volume",
                         JSONObject()
-                            .put("enabled", settingsPrefs.getBoolean("ring_volume_anim", true))
+                            .put("enabled", settingsPrefs.getBoolean("ring_volume_enabled", true))
+                            .put("anim", settingsPrefs.getBoolean("ring_volume_anim", true))
                             .put("step", settingsPrefs.getInt("ring_volume_step", 1)),
                     ),
             )
@@ -1188,8 +1200,12 @@ class QuasarService : Service(), ControlApi {
     }
 
     override fun setVolume(volume: Float): Boolean {
-        val ok = speaker.setVolume(volume)
-        emitEvent("volume_changed") { put("value", speaker.volume()) }
+        val ok = systemVolume.setNormalized(volume)
+        emitEvent("volume_changed") {
+            put("value", systemVolume.normalized().toDouble())
+            put("source", "web")
+            put("ok", ok)
+        }
         return ok
     }
 

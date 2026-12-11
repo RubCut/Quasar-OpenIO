@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import java.io.File
 import java.security.MessageDigest
+import java.util.UUID
 
 class RootManager(
     private val context: Context,
@@ -93,6 +94,36 @@ class RootManager(
         }
         val result = shell.run(command)
         return ActionResult(result.ok, result.output.ifBlank { "exit=${result.exitCode}" }, pids)
+    }
+
+    /** A detached root guard restores stock io if the Android process crashes. */
+    fun watchSdkOwner(ownerPid: Int): ActionResult {
+        val guard = File(context.cacheDir, "restore-stock-io.sh")
+        val lease = File(context.cacheDir, "stock-io-owner")
+        val token = "$ownerPid-${UUID.randomUUID()}"
+        lease.writeText(token)
+        guard.writeText(
+            """
+            #!/system/bin/sh
+            owner=${'$'}1
+            token=${'$'}2
+            lease=${'$'}3
+            born=${'$'}(awk '{print ${'$'}22}' /proc/${'$'}owner/stat 2>/dev/null)
+            [ -n "${'$'}born" ] || exit 1
+            while [ "${'$'}(awk '{print ${'$'}22}' /proc/${'$'}owner/stat 2>/dev/null)" = "${'$'}born" ]; do
+                [ "${'$'}(cat "${'$'}lease" 2>/dev/null)" = "${'$'}token" ] || exit 0
+                sleep 2
+            done
+            [ "${'$'}(cat "${'$'}lease" 2>/dev/null)" = "${'$'}token" ] || exit 0
+            for p in ${'$'}(pidof com.yandex.io.sdk); do kill -CONT "${'$'}p" 2>/dev/null; done
+            """.trimIndent() + "\n",
+        )
+        val result = shell.run("nohup sh ${RootShell.shellQuote(guard.absolutePath)} $ownerPid ${RootShell.shellQuote(token)} ${RootShell.shellQuote(lease.absolutePath)} </dev/null >/dev/null 2>&1 &")
+        return ActionResult(result.ok, result.output)
+    }
+
+    fun releaseSdkOwner() {
+        File(context.cacheDir, "stock-io-owner").delete()
     }
 
     fun unfreezeSdk(): ActionResult {

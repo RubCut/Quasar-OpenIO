@@ -56,6 +56,19 @@ class InputActions(
     /** Cached last applied volume percent (0..100) for the shell-only fallback. */
     private var cachedVolumePercent = -1
 
+    /** Native input is observed, not grabbed: Android/io.sdk already apply it. */
+    private var lastVolumeDevice = "system"
+
+    fun onSystemVolumeChanged(percent: Int) {
+        val previous = cachedVolumePercent
+        cachedVolumePercent = percent
+        host.emitEvent("volume_changed") {
+            it.put("source", lastVolumeDevice)
+            it.put("volume", percent / 100.0)
+        }
+        if (previous != percent) showVolumeFeedback(lastVolumeDevice, percent - previous, percent)
+    }
+
     fun bindings(): List<Binding> {
         val stored = parseBindings(prefs.getString(KEY_BINDINGS, null))
         return keysInOrder.map { key ->
@@ -84,8 +97,15 @@ class InputActions(
 
     /** Dispatches one mapped input event to its bound action. */
     fun onKey(event: InputEvent) {
+        // OpenIO grabs the rotary device. The remote is still routed by the
+        // Android input framework; observing it must not inject a second key.
+        if (event.key == InputKey.VOLUME_UP || event.key == InputKey.VOLUME_DOWN) {
+            lastVolumeDevice = event.device
+            if (event.device != "event2") return
+        }
         val action = parseBindings(prefs.getString(KEY_BINDINGS, null))[event.key]
             ?: defaultBinding(event.key)
+        if (action == defaultBinding(event.key) && action in setOf(ACTION_PLAY_PAUSE, ACTION_NEXT, ACTION_PREVIOUS)) return
         if (action == ACTION_NONE || action == ACTION_MUTE) return
         if ((action == ACTION_VOLUME_UP || action == ACTION_VOLUME_DOWN) &&
             !prefs.getBoolean(KEY_VOLUME_ENABLED, true)
@@ -383,7 +403,7 @@ class InputActions(
         )
 
         fun defaultBinding(key: InputKey): String = when (key) {
-            InputKey.ALICE -> ACTION_ALICE
+            InputKey.ALICE -> ACTION_NONE
             InputKey.VOLUME_UP -> ACTION_VOLUME_UP
             InputKey.VOLUME_DOWN -> ACTION_VOLUME_DOWN
             InputKey.MUTE -> ACTION_MUTE

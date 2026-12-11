@@ -786,7 +786,7 @@ class HttpServer(
     private fun postVolume(request: Request): Result {
         val value = request.query["value"]?.toFloatOrNull()
             ?: runCatching { JSONObject(request.body.toString(StandardCharsets.UTF_8)).optDouble("value", -1.0).toFloat() }.getOrNull()
-        if (value == null || value < 0f || value > 1f) {
+        if (value == null || !value.isFinite() || value < 0f || value > 1f) {
             return Result.Full(400, body = errorJson("value must be in 0..1"))
         }
         val ok = api.setVolume(value)

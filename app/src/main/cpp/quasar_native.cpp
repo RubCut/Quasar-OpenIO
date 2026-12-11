@@ -187,8 +187,10 @@ struct DisplayState {
         if (running.load(std::memory_order_acquire)) return true;
         bool screenOk = screenFb.openDevice("/dev/graphics/fb4");
         bool ringOk = ringFb.openDevice("/dev/graphics/fb5");
-        if (!screenOk && !ringOk) {
-            LOGE("no framebuffer could be opened");
+        if (!screenOk || !ringOk) {
+            LOGE("both screen and ring framebuffers are required");
+            screenFb.closeDevice();
+            ringFb.closeDevice();
             return false;
         }
         running.store(true, std::memory_order_release);
@@ -214,6 +216,7 @@ struct InputState {
     jmethodID onInput = nullptr;
     std::thread thread;
     std::atomic<bool> running{false};
+    int fds[3] = {-1, -1, -1};
 
     void stop();
 };
@@ -222,16 +225,9 @@ InputState g_input;
 
 void inputLoop() {
     const char* names[3] = {"event0", "event2", "event4"};
-    const char* paths[3] = {"/dev/input/event0", "/dev/input/event2", "/dev/input/event4"};
-    int fds[3] = {-1, -1, -1};
+    const auto& fds = g_input.fds;
     pollfd pollFds[3]{};
     for (int i = 0; i < 3; ++i) {
-        fds[i] = ::open(paths[i], O_RDONLY | O_CLOEXEC | O_NONBLOCK);
-        if (fds[i] < 0) {
-            LOGW("open %s failed: %s", paths[i], strerror(errno));
-        } else {
-            LOGI("input %s opened", paths[i]);
-        }
         pollFds[i].fd = fds[i];
         pollFds[i].events = POLLIN;
     }
@@ -241,7 +237,7 @@ void inputLoop() {
     if (g_input.vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
         if (g_input.vm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
             LOGE("could not attach input thread to JVM");
-            for (int fd : fds) if (fd >= 0) ::close(fd);
+            g_input.running.store(false, std::memory_order_release);
             return;
         }
         attached = true;
@@ -275,7 +271,6 @@ void inputLoop() {
         }
     }
 
-    for (int fd : fds) if (fd >= 0) ::close(fd);
     if (attached) g_input.vm->DetachCurrentThread();
     LOGI("input stopped");
 }
@@ -283,6 +278,10 @@ void inputLoop() {
 void InputState::stop() {
     running.store(false, std::memory_order_release);
     if (thread.joinable()) thread.join();
+    for (int& fd : fds) {
+        if (fd >= 0) ::close(fd);
+        fd = -1;
+    }
     JNIEnv* env = nullptr;
     if (vm != nullptr && vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_OK) {
         if (callback != nullptr) env->DeleteGlobalRef(callback);
@@ -348,6 +347,7 @@ Java_quasar_rubcut_openio_data_display_NativeDisplay_nativeDisplayInfo(JNIEnv* e
 extern "C" JNIEXPORT jboolean JNICALL
 Java_quasar_rubcut_openio_data_input_NativeInput_nativeStartInput(JNIEnv* env, jobject thiz) {
     if (g_input.running.load(std::memory_order_acquire)) return JNI_TRUE;
+    g_input.stop();
     if (env->GetJavaVM(&g_input.vm) != JNI_OK) {
         LOGE("GetJavaVM failed");
         return JNI_FALSE;
@@ -360,6 +360,18 @@ Java_quasar_rubcut_openio_data_input_NativeInput_nativeStartInput(JNIEnv* env, j
     if (g_input.onInput == nullptr) {
         env->DeleteGlobalRef(g_input.callback);
         g_input.callback = nullptr;
+        return JNI_FALSE;
+    }
+    const char* paths[3] = {"/dev/input/event0", "/dev/input/event2", "/dev/input/event4"};
+    for (int i = 0; i < 3; ++i) {
+        g_input.fds[i] = ::open(paths[i], O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+        if (g_input.fds[i] < 0) LOGW("open %s failed: %s", paths[i], strerror(errno));
+    }
+    // Only the rotary is exclusive. Android keeps routing remote navigation
+    // and media keys to TV apps while OpenIO observes their volume changes.
+    if (g_input.fds[1] < 0 || ioctl(g_input.fds[1], EVIOCGRAB, 1) < 0) {
+        LOGE("cannot grab rotary: %s", strerror(errno));
+        g_input.stop();
         return JNI_FALSE;
     }
     g_input.running.store(true, std::memory_order_release);
