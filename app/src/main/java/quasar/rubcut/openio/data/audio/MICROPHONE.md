@@ -21,6 +21,11 @@ independent. The controller does not use io AppOps or kill/restart io.
 
 ## Station build 921: blocked backend
 
+Later ordinary-UID probes, actual policy/HAL analysis, and the read-only io
+shared-ring experiment are recorded in
+[the build 921 investigation](../../../../../../../../../docs/microphone-921-investigation.md).
+They do not remove the backend block below.
+
 The API, preference lifecycle, and hardware mute controller are implemented, but
 the physical-to-virtual bridge is **not safe for this firmware**. `start()` refuses
 Android 9 and earlier before running any route helper. It returns an error while
