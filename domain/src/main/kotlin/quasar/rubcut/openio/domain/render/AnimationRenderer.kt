@@ -22,10 +22,18 @@ class AnimationRenderer(
         color: Int = 0xFFFFFF,
         target: ScreenFrame = ScreenFrame(),
         loop: Boolean = animation.loop,
+    ): ScreenFrame = renderFrame(animation, GifDecoder.frameIndexAt(animation, elapsedMs, loop), color, target)
+
+    /** Draws an exact source frame, without deriving its position from time. */
+    fun renderFrame(
+        animation: GifAnimation,
+        frameIndex: Int,
+        color: Int = 0xFFFFFF,
+        target: ScreenFrame = ScreenFrame(),
     ): ScreenFrame {
         target.clear(background)
         if (animation.isEmpty) return target
-        val frame = GifDecoder.frameAt(animation, elapsedMs, loop)
+        val frame = animation.frames[frameIndex.coerceIn(animation.frames.indices)]
         val offsetX = (target.width - animation.width) / 2
         val offsetY = (target.height - animation.height) / 2
         val tint = color and 0xFFFFFF

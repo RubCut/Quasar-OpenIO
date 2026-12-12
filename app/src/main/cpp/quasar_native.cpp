@@ -439,6 +439,18 @@ extern "C" JNIEXPORT void JNICALL
 Java_quasar_rubcut_openio_data_input_NativeInput_nativeStopInput(JNIEnv*, jobject) {
     g_input.stop();
 }
+
+extern "C" JNIEXPORT jint JNICALL
+Java_quasar_rubcut_openio_data_input_NativeInput_nativeReadMicSwitch(JNIEnv*, jobject) {
+    const int fd = ::open("/dev/input/event0", O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) return -1;
+    unsigned long switches[(SW_MAX + 1 + sizeof(unsigned long) * 8 - 1) / (sizeof(unsigned long) * 8)]{};
+    const int result = ioctl(fd, EVIOCGSW(sizeof(switches)), switches);
+    ::close(fd);
+    if (result < 0) return -1;
+    constexpr unsigned int bits = sizeof(unsigned long) * 8;
+    return (switches[SW_MUTE_DEVICE / bits] >> (SW_MUTE_DEVICE % bits)) & 1UL;
+}
 // ---------------------------------------------------------------------------
 // Stock io.sdk spectrogram bridge.
 //

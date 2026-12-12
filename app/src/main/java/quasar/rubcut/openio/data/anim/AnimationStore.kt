@@ -2,6 +2,7 @@ package quasar.rubcut.openio.data.anim
 
 import android.content.Context
 import android.util.Log
+import quasar.rubcut.openio.domain.led.LedPattern
 import quasar.rubcut.openio.domain.render.GifAnimation
 import quasar.rubcut.openio.domain.render.GifDecoder
 import java.util.concurrent.ConcurrentHashMap
@@ -28,6 +29,22 @@ class AnimationStore(
 
     /** Sorted list of every bundled animation id. */
     val ids: List<String> by lazy { collect("anim") }
+
+    /** Keep this one timeline cached while the encoder is being scrubbed. */
+    val volumeTimeline: GifAnimation? by lazy { load("whole_volume.gif") }
+
+    fun microphoneAnimation(muted: Boolean): GifAnimation? =
+        load(if (muted) "mics/25x16_Mics_Off.gif" else "mics/25x16_Mics_On.gif")
+
+    /** Station/Quark share this original one-shot; its two-digit tokens are milliseconds. */
+    val microphoneMuteRing: LedPattern? by lazy {
+        runCatching {
+            val id = "plugins/quasar.yandex-station2/led/station/mute_mics.led"
+            context.assets.open(id).bufferedReader().use {
+                LedPattern.parse(id, it.readText(), shortDurations = true)
+            }
+        }.onFailure { Log.w(TAG, "cannot decode microphone ring animation", it) }.getOrNull()
+    }
 
     fun load(id: String?): GifAnimation? {
         val key = normalize(id) ?: return null

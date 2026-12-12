@@ -66,12 +66,14 @@ function render(status, force = false) {
   document.querySelectorAll('[data-mode]').forEach(el => el.setAttribute('aria-pressed', String(el.dataset.mode === status.mode)));
   document.querySelectorAll('[data-controller]').forEach(el => el.setAttribute('aria-pressed', String(el.dataset.controller === status.controller)));
   $('activeMode').textContent = stock ? 'Штатный io' : status.mode === 'auto' ? `Авто · ${titles[status.mode_effective] || status.mode_effective}` : titles[status.mode] || status.mode;
-  $('ownerHint').textContent = stock ? 'Экран, кольцо и кнопки обслуживает штатный io. Алиса доступна. Панель OpenIO остаётся на связи.' : 'Экраном и кольцом управляет OpenIO. Штатный io приостановлен вместе с Алисой.';
-  $('modeHint').textContent = stock ? 'Переключите управление на OpenIO, чтобы выбрать режим.' : status.auto.detection === 'sound' ? `Авто: звук → визуализатор; ${status.auto.silence_ms / 1000} сек. тишины → часы.` : 'Авто: воспроизведение → визуализатор; пауза или остановка → часы.';
+  $('ownerHint').textContent = stock ? 'Экран, кольцо и кнопки обслуживает штатный io. Панель OpenIO остаётся на связи.' : 'Экраном и кольцом управляет OpenIO. Штатные системные службы и запуск приложений продолжают работать.';
+  $('modeHint').textContent = stock ? 'Переключите управление на OpenIO, чтобы выбрать режим.' : status.auto.detection === 'sound' ? `Авто: ${status.auto.start_ms / 1000} сек. звука → визуализатор; ${status.auto.silence_ms / 1000} сек. тишины → часы.` : 'Авто: воспроизведение → визуализатор; пауза или остановка → часы.';
   field('autoDetection', status.auto.detection, false, force);
   field('silenceSeconds', status.auto.silence_ms / 1000, false, force);
+  field('startSeconds', status.auto.start_ms / 1000, false, force);
   $('silenceRow').hidden = !sound;
-  $('detectionHint').textContent = sound ? 'Визуализатор работает, пока слышен звук. После непрерывной тишины возвращаются часы.' : 'Используются сведения Android о воспроизведении. Короткие звуки и паузы между треками сглаживаются.';
+  $('startRow').hidden = !sound;
+  $('detectionHint').textContent = sound ? 'Визуализатор включается только после продолжительного звука. Время ожидания звука и тишины задаётся отдельно.' : 'Используются сведения Android о воспроизведении. Короткие звуки и паузы между треками сглаживаются.';
   field('clockSize', r.clock_size, false, force);
   field('clockRingEnabled', r.clock_ring_enabled, true, force);
   field('visualizerRingEnabled', r.visualizer_ring_enabled, true, force);
@@ -91,12 +93,19 @@ function render(status, force = false) {
   field('volume', volume, false, force);
   if (!editing.has('volume')) $('volumeValue').textContent = volume;
   field('volumeFeedback', status.general.ring_volume.anim, true, force);
+  field('micPassthrough', status.general.mic_passthrough, true, force);
+  $('microphoneState').textContent = status.mic.muted === true ? 'Выключен переключателем' : status.mic.muted !== false ? 'Состояние неизвестно' : status.mic.system_muted === true ? 'Выключен в Android' : status.mic.active ? 'Для приложений Android' : status.mic.passthrough ? (stock ? 'Ожидает управления OpenIO' : 'Передача недоступна') : 'Включён';
+  $('microphoneHint').textContent = status.mic.error || (status.mic.active ? 'Микрофон доступен приложениям с разрешением на запись. Аппаратный переключатель выключает микрофон для всех приложений.' : status.mic.passthrough ? 'Запрос на передачу сохранён. Подключение микрофона проверяется при управлении OpenIO.' : 'Включите передачу для голосового поиска и записи в приложениях Android.');
   $('audioState').textContent = stock ? 'Обработку звука выполняет штатный io' : status.audio.capture ? `Выходной звук подключён${sound && status.mode === 'auto' ? ' · обнаружение по звуку' : ''}` : 'Выходной звук сейчас не анализируется';
   $('previewState').textContent = stock ? 'Штатный io · в реальном времени' : 'В реальном времени';
   $('deviceState').textContent = stock ? 'Штатный io' : status.takeover && status.display.started && status.input.started ? 'OpenIO работает' : 'Нет управления';
-  $('stockState').textContent = status.sdk.frozen ? 'Приостановлен' : status.sdk.running ? 'Работает' : 'Не запущен';
+  $('stockState').textContent = status.sdk.frozen ? 'Приостановлен' : status.sdk.running ? (status.sdk.display_suppressed ? 'Работает · экран у OpenIO' : 'Работает') : 'Не запущен';
   $('playbackState').textContent = stock ? 'Под управлением штатного io' : !status.auto.enabled ? 'Ручной режим' : status.auto.playing ? (sound ? 'Есть звук' : 'Воспроизведение') : (sound ? 'Тишина' : 'Пауза / остановка');
-  $('detectionState').textContent = sound ? `По звуку · тишина ${status.auto.silence_ms / 1000} сек.` : 'По состоянию плеера';
+  if (!stock && status.auto.enabled && sound && !status.auto.playing && status.auto.signal_rms > 0.001) {
+    const remaining = Math.max(0, status.auto.start_ms - status.auto.sound_for_ms) / 1000;
+    $('playbackState').textContent = `Звук · ожидание ${remaining.toFixed(1)} сек.`;
+  }
+  $('detectionState').textContent = sound ? `По звуку · ожидание ${status.auto.start_ms / 1000} сек.` : 'По состоянию плеера';
   $('rootState').textContent = status.root ? 'Разрешён' : 'Недоступен';
   const minutes = Math.floor(status.uptime_ms / 60000);
   $('uptime').textContent = minutes < 1 ? 'Меньше минуты' : minutes < 60 ? `${minutes} мин.` : `${Math.floor(minutes / 60)} ч. ${minutes % 60} мин.`;
@@ -105,6 +114,8 @@ function render(status, force = false) {
   $('version').textContent = status.version;
   $('stationAddress').textContent = status.ip;
   const issues = [];
+  if (status.controller_error) issues.push(`Управление OpenIO недоступно: ${status.controller_error}`);
+  if (status.mic.error) issues.push(`Микрофон: ${status.mic.error}`);
   if (!stock) {
     if (!status.display.started) issues.push('Нет доступа к экрану Станции. Проверьте root-доступ OpenIO.');
     if (!status.input.started) issues.push('Не удалось подключить кольцо и пульт.');
@@ -138,8 +149,9 @@ async function change(path, body) {
     toastTimer = setTimeout(() => { $('toast').hidden = true; }, 1500);
   } catch (error) {
     editing.clear();
+    try { await refresh(); } catch { /* Keep the last confirmed status if unreachable. */ }
     if (state) render(state, true);
-    $('error').textContent = `Не удалось сохранить: ${error.message}.`;
+    $('error').textContent = `Не удалось применить: ${error.message}.`;
     $('error').hidden = false;
   } finally {
     busy = false;
@@ -156,11 +168,13 @@ document.querySelectorAll('[data-mode]').forEach(button => button.addEventListen
 }));
 document.querySelectorAll('[data-controller]').forEach(button => button.addEventListener('click', () => change('/api/controller', { controller: button.dataset.controller })));
 $('autoDetection').addEventListener('change', () => change('/api/auto', { detection: $('autoDetection').value }));
-$('silenceSeconds').addEventListener('input', () => editing.add('silenceSeconds'));
-$('silenceSeconds').addEventListener('change', () => {
-  if (!$('silenceSeconds').reportValidity() || !$('silenceSeconds').value) return;
-  change('/api/auto', { silence_ms: Math.round(Number($('silenceSeconds').value) * 1000) });
-});
+for (const [id, key] of [['startSeconds', 'start_ms'], ['silenceSeconds', 'silence_ms']]) {
+  $(id).addEventListener('input', () => editing.add(id));
+  $(id).addEventListener('change', () => {
+    if (!$(id).reportValidity() || !$(id).value) return;
+    change('/api/auto', { [key]: Math.round(Number($(id).value) * 1000) });
+  });
+}
 for (const id of ['volume', 'sensitivity', 'screenBrightness', 'ringBrightness']) {
   $(id).addEventListener('input', () => {
     editing.add(id);
@@ -180,6 +194,7 @@ $('sensitivity').addEventListener('change', () => change('/api/render', { scope_
 $('fps').addEventListener('change', () => change('/api/render', { scope_fps: Number($('fps').value) }));
 $('smooth').addEventListener('change', () => change('/api/render', { scope_smooth: Number($('smooth').value) }));
 $('volumeFeedback').addEventListener('change', () => change('/api/general', { ring_volume_anim: $('volumeFeedback').checked }));
+$('micPassthrough').addEventListener('change', () => change('/api/general', { mic_passthrough: $('micPassthrough').checked }));
 
 function drawMatrix(bytes) {
   const ctx = $('matrix').getContext('2d');
@@ -230,7 +245,7 @@ function connectEvents() {
   events.onmessage = event => {
     const data = JSON.parse(event.data);
     if (inputNames.includes(data.event)) $('lastInput').textContent = `${data.device === 'event2' ? 'Кольцо' : 'Пульт'} · ${labels[data.event]}`;
-    if (['volume_changed', 'auto_mode', 'controller'].includes(data.event) && !busy) refresh().catch(() => connection(false));
+    if (['volume_changed', 'auto_mode', 'controller', 'mic_mute', 'mic_passthrough'].includes(data.event) && !busy) refresh().catch(() => connection(false));
   };
 }
 

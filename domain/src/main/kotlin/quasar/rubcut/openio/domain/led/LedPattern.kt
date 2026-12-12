@@ -104,8 +104,8 @@ class LedPattern internal constructor(
     companion object {
         const val DEFAULT_FRAME_MS = 40
 
-        fun parse(id: String, text: String, defaultFrameMs: Int = DEFAULT_FRAME_MS): LedPattern? =
-            LedPatternParser.parse(id, text, defaultFrameMs)
+        fun parse(id: String, text: String, defaultFrameMs: Int = DEFAULT_FRAME_MS, shortDurations: Boolean = false): LedPattern? =
+            LedPatternParser.parse(id, text, defaultFrameMs, shortDurations)
     }
 }
 
@@ -117,7 +117,8 @@ data class LedFrame(
 )
 
 object LedPatternParser {
-    fun parse(id: String, text: String, defaultFrameMs: Int = LedPattern.DEFAULT_FRAME_MS): LedPattern? {
+    /** [shortDurations] selects decimal timings (e.g. 45/65 ms) in Station mute assets. */
+    fun parse(id: String, text: String, defaultFrameMs: Int = LedPattern.DEFAULT_FRAME_MS, shortDurations: Boolean = false): LedPattern? {
         var loop = false
         var gamma = false
         var rotate = false
@@ -136,7 +137,7 @@ object LedPatternParser {
                     pendingSmooth = tokens.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 10_000) ?: 0
                 }
                 tokens[0].equals("rotate", true) -> {
-                    val frame = parseFrame(tokens.drop(1), defaultFrameMs) ?: continue
+                    val frame = parseFrame(tokens.drop(1), defaultFrameMs, shortDurations) ?: continue
                     rotate = true
                     sourceCount = maxOf(sourceCount, frame.colors.size)
                     frames.add(
@@ -161,7 +162,7 @@ object LedPatternParser {
                     pendingSmooth = 0
                 }
                 else -> {
-                    val frame = parseFrame(tokens, defaultFrameMs) ?: continue
+                    val frame = parseFrame(tokens, defaultFrameMs, shortDurations) ?: continue
                     sourceCount = maxOf(sourceCount, frame.colors.size)
                     frames.add(
                         LedFrame(
@@ -200,7 +201,7 @@ object LedPatternParser {
         return LedFrame(colors, hold, 0)
     }
 
-    private fun parseFrame(tokens: List<String>, defaultFrameMs: Int): LedFrame? {
+    private fun parseFrame(tokens: List<String>, defaultFrameMs: Int, shortDurations: Boolean): LedFrame? {
         if (tokens.size < 2) return null
         val colors = ArrayList<Int>(tokens.size)
         var duration: Int? = null
@@ -209,7 +210,7 @@ object LedPatternParser {
             val last = index == tokens.lastIndex
             if (last) {
                 // Old nebula patterns: 24 colours + one/two digit brightness.
-                if (token.length <= 2) {
+                if (token.length <= 2 && !shortDurations) {
                     brightness = token.toIntOrNull(16)
                 } else {
                     duration = token.toIntOrNull()

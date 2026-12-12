@@ -13,8 +13,8 @@ android {
         applicationId = "quasar.rubcut.openio"
         minSdk = 28
         targetSdk = 28
-        versionCode = 4
-        versionName = "0.3.0"
+        versionCode = 5
+        versionName = "0.4.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

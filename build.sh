@@ -13,6 +13,7 @@ if [ -z "${JAVA_HOME:-}" ] && [ -d "$HOME/.jdks/temurin-17" ]; then
 fi
 CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang"
 LAUNCHER="$ROOT/app/src/main/assets/launcher/quasar-openio-launcher"
+DISPLAY_GUARD="$ROOT/app/src/main/assets/root/sdk-display-guard"
 APK_OUT="$ROOT/app/build/outputs/apk/debug/app-debug.apk"
 DIST="$ROOT/dist"
 
@@ -31,6 +32,13 @@ mkdir -p "$(dirname "$LAUNCHER")"
 chmod 0755 "$LAUNCHER"
 file "$LAUNCHER" | sed 's/^/   /'
 sha256sum "$LAUNCHER"
+
+echo "== stock display guard =="
+mkdir -p "$(dirname "$DISPLAY_GUARD")"
+"$CC" -std=c11 -O2 -fPIE -pie -Wall -Wextra -Werror \
+    "$ROOT/app/src/main/cpp/sdk_display_guard.c" -o "$DISPLAY_GUARD"
+chmod 0755 "$DISPLAY_GUARD"
+sha256sum "$DISPLAY_GUARD"
 
 echo "== domain tests + debug APK =="
 cd "$ROOT"

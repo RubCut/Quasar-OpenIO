@@ -11,6 +11,9 @@ import quasar.rubcut.openio.data.input.InputMapper
 import quasar.rubcut.openio.domain.QuasarEngine
 import quasar.rubcut.openio.domain.model.InputEvent
 import quasar.rubcut.openio.domain.model.InputKey
+import quasar.rubcut.openio.domain.model.RingFrame
+import quasar.rubcut.openio.domain.render.VolumeTimeline
+import kotlin.math.roundToInt
 
 /**
  * Hardware-key actions: the rotary volume encoder on the station, the on-device
@@ -21,8 +24,8 @@ import quasar.rubcut.openio.domain.model.InputKey
  *
  * Volume actions change the system media volume ([AudioManager.setStreamVolume]
  * first, root `input keyevent 24/25` fallback) and reproduce the stock io
- * feedback: a short volume clip on the screen (`rcu_volume/...`) plus an arc of
- * lit LEDs on the ring that clears itself after the user stops turning.
+ * feedback: the exact position of `whole_volume.gif`, with pulse clips inside
+ * one displayed level, plus a temporary arc on an enabled ring.
  */
 class InputActions(
     private val context: Context,
@@ -50,23 +53,49 @@ class InputActions(
     /** Timestamp of the last applied root volume keyevent (shell rate limit). */
     private var lastVolumeApplyMs = 0L
 
-    /** Timestamp of the last ring-arc feedback; [tick] clears it after idle. */
-    private var lastVolumeFeedbackMs = 0L
-
     /** Cached last applied volume percent (0..100) for the shell-only fallback. */
-    private var cachedVolumePercent = -1
+    private var cachedVolumePercent = readVolumePercent()
 
-    /** Native input is observed, not grabbed: Android/io.sdk already apply it. */
-    private var lastVolumeDevice = "system"
+    /** Rotary feedback is local; remote and Android volume notifications are observed. */
+    @Volatile private var lastVolumeDevice = "system"
+    @Volatile private var lastVolumeInputMs = 0L
+
+    /** Seeds the baseline without showing feedback, e.g. after acquiring display ownership. */
+    fun initializeVolume(percent: Int) {
+        cachedVolumePercent = percent.coerceIn(0, 100)
+        lastVolumeDevice = "system"
+        lastVolumeInputMs = 0L
+    }
+
+    fun noteVolumeSource(source: String) {
+        lastVolumeDevice = source
+        lastVolumeInputMs = System.currentTimeMillis()
+    }
 
     fun onSystemVolumeChanged(percent: Int) {
+        if (percent !in 0..100) return
         val previous = cachedVolumePercent
         cachedVolumePercent = percent
+        val source = lastVolumeDevice.takeIf { System.currentTimeMillis() - lastVolumeInputMs <= VOLUME_SOURCE_MS } ?: "system"
         host.emitEvent("volume_changed") {
-            it.put("source", lastVolumeDevice)
+            it.put("source", source)
             it.put("volume", percent / 100.0)
         }
-        if (previous != percent) showVolumeFeedback(lastVolumeDevice, percent - previous, percent)
+        if (previous != percent) showVolumeFeedback(source, percent - previous, percent, previous.takeIf { it >= 0 })
+    }
+
+    /** Physical switch state only: remote speaker mute must never reach this hook. */
+    fun onMicrophoneMuteChanged(muted: Boolean, animate: Boolean = true) {
+        if (host.engine.microphoneMuted == muted) return
+        host.engine.setMicrophoneMuted(
+            muted,
+            animation = if (animate) host.animations.microphoneAnimation(muted) else null,
+            pattern = if (animate && muted) host.animations.microphoneMuteRing else null,
+        )
+        host.emitEvent("microphone_mute_changed") {
+            it.put("muted", muted)
+            it.put("animated", animate)
+        }
     }
 
     fun bindings(): List<Binding> {
@@ -97,10 +126,15 @@ class InputActions(
 
     /** Dispatches one mapped input event to its bound action. */
     fun onKey(event: InputEvent) {
+        if (event.device == "event0" && event.type == InputMapper.EV_SW && event.code == 14 && event.value in 0..1) {
+            onMicrophoneMuteChanged(event.value == 1)
+            return
+        }
         // OpenIO grabs the rotary device. The remote is still routed by the
         // Android input framework; observing it must not inject a second key.
         if (event.key == InputKey.VOLUME_UP || event.key == InputKey.VOLUME_DOWN) {
             lastVolumeDevice = event.device
+            lastVolumeInputMs = System.currentTimeMillis()
             if (event.device != "event2") return
         }
         val action = parseBindings(prefs.getString(KEY_BINDINGS, null))[event.key]
@@ -119,13 +153,8 @@ class InputActions(
         }
     }
 
-    /** Scheduler hook: clears the volume ring arc after the idle timeout. */
-    fun tick() {
-        if (lastVolumeFeedbackMs == 0L) return
-        if (System.currentTimeMillis() - lastVolumeFeedbackMs < VOLUME_IDLE_MS) return
-        lastVolumeFeedbackMs = 0L
-        runCatching { host.engine.clearRingOverride() }
-    }
+    /** Feedback now expires on the engine's frame clock; retained for service compatibility. */
+    fun tick() = Unit
 
     private fun apply(event: InputEvent, action: String) {
         when {
@@ -150,6 +179,12 @@ class InputActions(
 
     private fun audioManager(): AudioManager? = context.getSystemService(AudioManager::class.java)
 
+    private fun readVolumePercent(): Int = runCatching {
+        val manager = audioManager() ?: return@runCatching -1
+        val max = manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        if (max > 0) (manager.getStreamVolume(AudioManager.STREAM_MUSIC) * 100f / max).roundToInt() else -1
+    }.getOrDefault(-1)
+
     /** Levels added per detent click (1..5), user-configurable. */
     private fun volumeStep(): Int = prefs.getInt(KEY_VOLUME_STEP, 1).coerceIn(1, 5)
 
@@ -165,14 +200,16 @@ class InputActions(
         val now = System.currentTimeMillis()
         val manager = audioManager()
         var percent = -1
+        var previousPercent = cachedVolumePercent.takeIf { it >= 0 }
         if (manager != null) {
             runCatching {
                 val stream = AudioManager.STREAM_MUSIC
                 val max = manager.getStreamMaxVolume(stream)
                 val current = manager.getStreamVolume(stream)
+                if (max > 0) previousPercent = (current * 100f / max).roundToInt()
                 val next = (current + delta).coerceIn(0, max)
                 if (next != current) manager.setStreamVolume(stream, next, 0)
-                percent = if (max > 0) manager.getStreamVolume(stream) * 100 / max else -1
+                percent = if (max > 0) (manager.getStreamVolume(stream) * 100f / max).roundToInt() else -1
             }.onFailure { Log.w(TAG, "setStreamVolume: ${it.message}") }
         }
         if (percent < 0) {
@@ -190,33 +227,28 @@ class InputActions(
             it.put("delta", delta)
             it.put("volume", percent / 100.0)
         }
-        showVolumeFeedback(event.device, delta, percent)
+        showVolumeFeedback(event.device, delta, percent, previousPercent)
     }
 
-    /** Stock io feedback: volume clip on the screen + arc on the ring. */
-    private fun showVolumeFeedback(device: String, delta: Int, percent: Int) {
+    /** Exact stock volume position on screen; ring feedback respects the mode's switch. */
+    private fun showVolumeFeedback(device: String, delta: Int, percent: Int, previousPercent: Int?) {
         if (!prefs.getBoolean(KEY_VOLUME_ANIM, true)) return
         if (percent < 0) return
         val engine = host.engine
-        val level = ((percent + 5) / 10).coerceIn(0, 10)
-        val kind = if (device == "event2") "volume_rotation" else "volume_pulse"
+        val animation = host.animations.volumeTimeline ?: return
+        val plan = VolumeTimeline.plan(animation.frames.size, previousPercent, percent, device == "event2")
         val dir = if (delta >= 0) "up" else "down"
-        val id = "rcu_volume/$kind/$dir/$level.gif"
+        val pulse = if (plan.kind == VolumeTimeline.Kind.PULSE) {
+            host.animations.load("rcu_volume/volume_pulse/$dir/${plan.level}.gif")
+        } else null
         runCatching {
-            host.animations.load(id)?.let { engine.playOverlayAnimation(it, loop = false) }
-        }
-        runCatching {
-            val lit = ((percent * RingLeds + 50) / 100).coerceIn(0, RingLeds)
+            val lit = ((percent * RingFrame.DEFAULT_SIZE + 50) / 100).coerceIn(0, RingFrame.DEFAULT_SIZE)
             val color = host.ringColorRgb
-            val bytes = ByteArray(RingLeds * 3)
-            for (i in 0 until lit) {
-                bytes[i * 3] = ((color shr 16) and 0xFF).toByte()
-                bytes[i * 3 + 1] = ((color shr 8) and 0xFF).toByte()
-                bytes[i * 3 + 2] = (color and 0xFF).toByte()
-            }
-            engine.drawCustomRingRgb(bytes)
+            val ring = if (prefs.getBoolean(KEY_VOLUME_ENABLED, true)) {
+                RingFrame().apply { for (i in 0 until lit) pixels[i] = color }
+            } else null
+            engine.showVolumeFeedback(animation, percent, previousPercent, device == "event2", pulse, ring, device)
         }
-        lastVolumeFeedbackMs = System.currentTimeMillis()
     }
 
     private fun mediaKey(keyCode: Int) {
@@ -308,8 +340,7 @@ class InputActions(
         private const val KEY_VOLUME_ENABLED = "ring_volume_enabled"
         private const val KEY_VOLUME_ANIM = "ring_volume_anim"
         private const val KEY_VOLUME_STEP = "ring_volume_step"
-        private const val RingLeds = 24
-        private const val VOLUME_IDLE_MS = 1600L
+        private const val VOLUME_SOURCE_MS = 750L
 
         const val ACTION_NONE = "none"
         const val ACTION_VOLUME_UP = "volume_up"

@@ -368,12 +368,15 @@ class HttpServer(
         val source = request.query["detection"] ?: body?.opt("detection")?.toString()
         val timeout = request.query["silence_ms"] ?: body?.opt("silence_ms")?.toString()
         val silenceMs = timeout?.toIntOrNull()
-        if ((source == null && timeout == null) || (source != null && source !in listOf("media", "sound")) ||
-            (timeout != null && (silenceMs == null || silenceMs !in 100..60000))
+        val start = request.query["start_ms"] ?: body?.opt("start_ms")?.toString()
+        val startMs = start?.toIntOrNull()
+        if ((source == null && timeout == null && start == null) || (source != null && source !in listOf("media", "sound")) ||
+            (timeout != null && (silenceMs == null || silenceMs !in 100..60000)) ||
+            (start != null && (startMs == null || startMs !in 100..60000))
         ) {
-            return Result.Full(400, body = errorJson("detection must be media or sound; silence_ms must be an integer in 100..60000"))
+            return Result.Full(400, body = errorJson("detection must be media or sound; start_ms and silence_ms must be integers in 100..60000"))
         }
-        val ok = api.setAutoDetection(source, silenceMs)
+        val ok = api.setAutoDetection(source, silenceMs, startMs)
         return json(JSONObject(api.statusJson()).getJSONObject("auto").put("ok", ok).toString())
     }
 
@@ -805,11 +808,11 @@ class HttpServer(
                 json.optString("action", json.optString("state"))
             }.getOrNull()
             ?: "toggle"
-        val frozenBefore = stateIsFrozen()
+        val openIoBefore = stateIsOpenIo()
         val freeze = when (action.lowercase()) {
             "freeze", "stop", "on", "1", "true" -> true
             "unfreeze", "resume", "cont", "off", "0", "false" -> false
-            "toggle" -> !frozenBefore
+            "toggle" -> !openIoBefore
             else -> return Result.Full(400, body = errorJson("action must be freeze, unfreeze or toggle"))
         }
         val ok = if (freeze) api.freezeSdk() else api.unfreezeSdk()
@@ -821,8 +824,8 @@ class HttpServer(
         )
     }
 
-    private fun stateIsFrozen(): Boolean = runCatching {
-        JSONObject(api.statusJson()).getJSONObject("sdk").optBoolean("frozen")
+    private fun stateIsOpenIo(): Boolean = runCatching {
+        JSONObject(api.statusJson()).optString("controller") == "openio"
     }.getOrDefault(false)
 
     private fun postTone(request: Request): Result {
@@ -874,10 +877,17 @@ class HttpServer(
     private fun postGeneral(request: Request): Result {
         val body = bodyJson(request)
         var touched = false
+        optBoolField(request, body, "mic_passthrough")?.let {
+            if (!api.setMicPassthrough(it)) {
+                val detail = JSONObject(api.statusJson()).optJSONObject("mic")?.optString("error")
+                    ?.takeUnless { error -> error.isBlank() || error == "null" }
+                return Result.Full(503, body = errorJson(detail ?: "Не удалось передать микрофон. Проверьте состояние аудиосистемы и root-доступ."))
+            }
+            touched = true
+        }
         optBoolField(request, body, "master")?.let { api.setMaster(it); touched = true }
         optBoolField(request, body, "screen")?.let { api.setScreen(it); touched = true }
         optBoolField(request, body, "mic_share")?.let { api.setMicShare(it); touched = true }
-        optBoolField(request, body, "mic_passthrough")?.let { api.setMicPassthrough(it); touched = true }
         val ringVolumeEnabled = optBoolField(request, body, "ring_volume_enabled")
         val ringVolumeAnim = optBoolField(request, body, "ring_volume_anim")
         val ringVolumeStep = when {

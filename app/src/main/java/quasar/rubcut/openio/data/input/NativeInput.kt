@@ -28,6 +28,16 @@ class NativeInput(
         runCatching { nativeStopInput() }
     }
 
+    /** Read the persistent hardware switch, including when input capture is closed. */
+    fun microphoneMuted(): Boolean? {
+        if (!loaded) return null
+        return when (runCatching { nativeReadMicSwitch() }.getOrDefault(-1)) {
+            0 -> false
+            1 -> true
+            else -> null
+        }
+    }
+
     /** Called from the native input thread. Keep this method name/signature in sync with JNI. */
     @Suppress("unused")
     fun onNativeInput(device: String, type: Int, code: Int, value: Int) {
@@ -46,6 +56,7 @@ class NativeInput(
 
     private external fun nativeStartInput(): Boolean
     private external fun nativeStopInput()
+    private external fun nativeReadMicSwitch(): Int
 
     companion object {
         private const val TAG = "QuasarInput"

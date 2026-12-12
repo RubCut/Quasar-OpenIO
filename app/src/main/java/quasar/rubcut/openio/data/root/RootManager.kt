@@ -24,6 +24,86 @@ class RootManager(
         val pids: List<Int> = emptyList(),
     )
 
+    data class SdkDisplayState(
+        val running: Boolean,
+        val pids: List<Int>,
+        val stopped: Boolean,
+        val suppressed: Boolean,
+        val guardRunning: Boolean,
+        val message: String,
+    )
+
+    private val displayStateDir get() = File(context.cacheDir, "sdk-display")
+    private val displayLossMarker get() = File(context.cacheDir, "sdk-display-lost")
+
+    fun hasSdkDisplayLoss(): Boolean = displayLossMarker.isFile
+
+    fun displayLossReason(): String? = runCatching {
+        displayLossMarker.takeIf { it.isFile }?.readText()?.trim()?.take(512)
+    }.getOrNull()
+
+    /** Call only from an explicit request for controller=openio, never on restart. */
+    fun clearSdkDisplayLoss(): Boolean = !displayLossMarker.exists() || displayLossMarker.delete()
+
+    /** Suppresses both LED writers and resumes Binder. Never sends SIGSTOP. */
+    fun acquireSdkDisplay(ownerPid: Int): ActionResult {
+        if (hasSdkDisplayLoss()) {
+            return ActionResult(false, "display ownership was lost: ${displayLossReason()}", shell.sdkPids())
+        }
+        if (ownerPid != android.os.Process.myPid()) {
+            return ActionResult(false, "display owner must be this OpenIO process", shell.sdkPids())
+        }
+        return displayHelperAction("acquire", " $ownerPid")
+    }
+
+    /** Caller must drain/close OpenIO's framebuffer writer before calling this. */
+    fun releaseSdkDisplay(): ActionResult = displayHelperAction("release")
+
+    /** Physical STOP and renderer suppression are deliberately separate states. */
+    fun sdkDisplayState(): SdkDisplayState {
+        val sdk = sdkState()
+        val helper = File(context.cacheDir, "sdk-display-guard")
+        if (!helper.isFile) {
+            return SdkDisplayState(sdk.running, sdk.pids, sdk.stopped, false, false, "display helper not installed")
+        }
+        val result = shell.run(
+            "${RootShell.shellQuote(helper.absolutePath)} status ${RootShell.shellQuote(displayStateDir.absolutePath)}",
+        )
+        val tokens = result.output.lineSequence()
+            .firstOrNull { it.startsWith("SUPPRESSED ") || it.startsWith("RELEASED ") }
+            ?.split(Regex("\\s+")) ?: emptyList()
+        val guarded = result.ok && "guard=1" in tokens
+        val helperPid = tokens.firstOrNull { it.startsWith("pid=") }?.removePrefix("pid=")?.toIntOrNull()
+        val suppressed = guarded && tokens.firstOrNull() == "SUPPRESSED" &&
+            "owner=${android.os.Process.myPid()}" in tokens &&
+            sdk.pids == listOfNotNull(helperPid) && !hasSdkDisplayLoss()
+        return SdkDisplayState(sdk.running, sdk.pids, sdk.stopped, suppressed, guarded, result.output)
+    }
+
+    private fun displayHelperAction(action: String, arguments: String = ""): ActionResult {
+        val helper = try {
+            val bytes = context.assets.open("root/sdk-display-guard").use { it.readBytes() }
+            require(bytes.size >= 1024 && bytes.take(4) == listOf<Byte>(0x7f, 0x45, 0x4c, 0x46)) {
+                "display helper is not an ELF executable"
+            }
+            val file = File(context.cacheDir, "sdk-display-guard")
+            // Never truncate the executable of an already running root guard.
+            if (!file.isFile || !file.readBytes().contentEquals(bytes)) {
+                val staged = File(context.cacheDir, "sdk-display-guard.new")
+                staged.writeBytes(bytes)
+                check(staged.setExecutable(true, true) && staged.renameTo(file)) { "cannot install display helper" }
+            }
+            file
+        } catch (e: Exception) {
+            return ActionResult(false, "display helper unavailable: ${e.message}", shell.sdkPids())
+        }
+        val result = shell.run(
+            "${RootShell.shellQuote(helper.absolutePath)} $action ${RootShell.shellQuote(displayStateDir.absolutePath)}$arguments",
+        )
+        val ok = result.ok && result.output.contains(if (action == "acquire") "SUPPRESSED guard=1" else "RELEASED")
+        return ActionResult(ok, result.output.ifBlank { "exit=${result.exitCode}" }, shell.sdkPids())
+    }
+
     data class InstallResult(
         val ok: Boolean,
         val output: String,

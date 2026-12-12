@@ -37,6 +37,7 @@
             <div><dt>Воспроизведение</dt><dd id="playbackState">—</dd></div>
             <div><dt>Обнаружение</dt><dd id="detectionState">—</dd></div>
             <div><dt>Громкость</dt><dd id="statusVolume">—</dd></div>
+            <div><dt>Микрофон</dt><dd id="microphoneState">—</dd></div>
             <div><dt>Root</dt><dd id="rootState">—</dd></div>
             <div><dt>Время работы</dt><dd id="uptime">—</dd></div>
           </dl>
@@ -64,7 +65,8 @@
         <section class="panel settings-wide" aria-labelledby="autoTitle">
           <h2 id="autoTitle">Автоматическое переключение</h2>
           <div class="form-row"><label class="field-label" for="autoDetection">Определять воспроизведение</label><div class="field-body"><select id="autoDetection" disabled><option value="media">По состоянию плеера</option><option value="sound">По звуку</option></select><p id="detectionHint" class="hint">По состоянию плеера: используются сведения Android о воспроизведении.</p></div></div>
-          <div id="silenceRow" class="form-row" hidden><label class="field-label" for="silenceSeconds">Вернуться к часам после тишины</label><div class="field-body"><div class="number-field"><input id="silenceSeconds" type="number" min="0.1" max="60" step="0.1" value="1" inputmode="decimal" disabled><span>сек.</span></div><p class="hint">Звук включает визуализатор сразу. Паузы короче этого времени его не выключают. От 0,1 до 60 секунд.</p></div></div>
+          <div id="startRow" class="form-row" hidden><label class="field-label" for="startSeconds">Включить визуализатор после звука</label><div class="field-body"><div class="number-field"><input id="startSeconds" type="number" min="0.1" max="60" step="0.1" value="1" inputmode="decimal" disabled><span>сек.</span></div><p class="hint">Звук должен продолжаться всё это время. Короткие сигналы и щелчки оставляют часы на экране.</p></div></div>
+          <div id="silenceRow" class="form-row" hidden><label class="field-label" for="silenceSeconds">Вернуться к часам после тишины</label><div class="field-body"><div class="number-field"><input id="silenceSeconds" type="number" min="0.1" max="60" step="0.1" value="1" inputmode="decimal" disabled><span>сек.</span></div><p class="hint">Отдельная задержка выключения визуализатора. Паузы короче этого времени его не выключают.</p></div></div>
           <div class="form-row"><span class="field-label">Источник звука</span><div class="field-body"><span id="audioState">Ожидание</span><p class="hint">Анализируется воспроизводимый звук Станции. Микрофон не используется.</p></div></div>
         </section>
 
@@ -89,7 +91,9 @@
           <div class="form-row"><span class="field-label">Кольцо в режиме визуализатора</span><div class="field-body"><label class="checkbox" for="visualizerRingEnabled"><input id="visualizerRingEnabled" type="checkbox" disabled><span>Показывать уровень звука</span></label></div></div>
         </section>
 
-        <section class="panel settings-wide" aria-labelledby="feedbackTitle"><h2 id="feedbackTitle">Индикация громкости</h2><div class="form-row"><span class="field-label">При изменении громкости</span><div class="field-body"><label class="checkbox" for="volumeFeedback"><input id="volumeFeedback" type="checkbox" disabled><span>Показывать анимацию на экране и кольце</span></label><p class="hint">Кольцо остаётся тёмным, если отключено для текущего режима.</p></div></div></section>
+        <section class="panel settings-wide" aria-labelledby="feedbackTitle"><h2 id="feedbackTitle">Индикация громкости</h2><div class="form-row"><span class="field-label">При изменении громкости</span><div class="field-body"><label class="checkbox" for="volumeFeedback"><input id="volumeFeedback" type="checkbox" disabled><span>Показывать анимацию на экране и кольце</span></label><p class="hint">Поворот кольца показывает точное положение громкости. Пульт прокручивает анимацию при переходе между уровнями; внутри уровня — короткий импульс. Кольцо остаётся тёмным, если отключено для текущего режима.</p></div></div></section>
+
+        <section class="panel settings-wide" aria-labelledby="microphoneTitle"><h2 id="microphoneTitle">Микрофон</h2><div class="form-row"><span class="field-label">Доступ для приложений</span><div class="field-body"><label class="checkbox" for="micPassthrough"><input id="micPassthrough" type="checkbox" disabled><span>Передать микрофон приложениям Android</span></label><p id="microphoneHint" class="hint">Ожидание состояния микрофона.</p></div></div></section>
       </div>
     </div>
     <footer><span>Quasar OpenIO <span id="version"></span></span><span id="stationAddress">Локальная панель Станции</span></footer>

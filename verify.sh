@@ -32,13 +32,22 @@ stock = s['controller'] == 'stock'
 if stock:
     assert not s['display']['started'] and not s['input']['started']
     assert not s['takeover'] and not s['sdk']['frozen']
+    assert not s['sdk']['display_suppressed']
     assert not s['audio']['capture'], 'stock io must own the hardware'
 else:
     assert s['display']['started'], s['display']
     assert s['input']['started'], s['input']
-    assert s['takeover'] and s['sdk']['frozen'], 'stock io is not suspended'
+    assert s['takeover'] and s['sdk']['display_suppressed'] and s['sdk']['guard_running'], 'stock renderer is not guarded'
+    assert s['sdk']['running'] and not s['sdk']['frozen'], 'stock system services must keep running'
 assert s['auto']['detection'] in ('media', 'sound')
 assert 100 <= s['auto']['silence_ms'] <= 60000
+assert 100 <= s['auto']['start_ms'] <= 60000
+assert s['mic']['muted'] in (True, False), 'hardware microphone switch is unavailable'
+assert s['mic']['passthrough'] == s['general']['mic_passthrough']
+if s['mic']['active']:
+    assert not stock and s['mic']['passthrough'], 'microphone route has no owner'
+if stock:
+    assert not s['mic']['active'], 'stock io must receive a closed microphone route'
 assert 0 <= s['audio']['volume_level'] <= s['audio']['volume_max']
 assert s['audio']['volume_max'] > 0
 assert 0 <= s['audio']['volume'] <= 1
@@ -58,7 +67,7 @@ else:
 html = raw('/').decode()
 js = raw('/app.js').decode()
 css = raw('/style.css').decode()
-for control in ['clockSize', 'sensitivity', 'volume', 'clockRingEnabled', 'visualizerRingEnabled', 'screenBrightness', 'ringBrightness', 'volumeFeedback', 'autoDetection', 'silenceSeconds']:
+for control in ['clockSize', 'sensitivity', 'volume', 'clockRingEnabled', 'visualizerRingEnabled', 'screenBrightness', 'ringBrightness', 'volumeFeedback', 'autoDetection', 'silenceSeconds', 'startSeconds', 'micPassthrough', 'microphoneState']:
     assert f'id="{control}"' in html, control
 assert '/api/volume' in js and '/api/mode' in js
 assert '/api/controller' in js and '/api/auto' in js

@@ -11,6 +11,7 @@ import quasar.rubcut.openio.domain.model.ScreenFrame
 import quasar.rubcut.openio.domain.port.RingOutput
 import quasar.rubcut.openio.domain.port.ScreenOutput
 import quasar.rubcut.openio.domain.render.AnimationRenderer
+import quasar.rubcut.openio.domain.render.AnimationTimeline
 import quasar.rubcut.openio.domain.render.ClockRenderer
 import quasar.rubcut.openio.domain.render.ClockSize
 import quasar.rubcut.openio.domain.render.ColorUtil
@@ -20,6 +21,7 @@ import quasar.rubcut.openio.domain.render.OscilloscopeRenderer
 import quasar.rubcut.openio.domain.render.SpectrogramStyle
 import quasar.rubcut.openio.domain.render.StockFrameSource
 import quasar.rubcut.openio.domain.render.TestPatternRenderer
+import quasar.rubcut.openio.domain.render.VolumeTimeline
 import java.time.LocalTime
 
 /**
@@ -168,11 +170,37 @@ class QuasarEngine(
     private var overlayLoop = false
     private var overlayStartNs = 0L
 
+    private data class VolumeFeedback(
+        val timeline: AnimationTimeline,
+        val startNs: Long,
+        val source: String,
+    )
+
+    private data class VolumeRingFeedback(val frame: RingFrame, val startNs: Long, val durationMs: Long)
+
+    private data class MicrophoneFeedback(
+        val animation: GifAnimation?,
+        val pattern: LedPattern?,
+        val startNs: Long,
+    ) {
+        val durationMs: Long = maxOf(animation?.let(GifDecoder::durationMs)?.toLong() ?: 0L, pattern?.totalMs ?: 0L)
+    }
+
+    private var volumeFeedback: VolumeFeedback? = null
+    private var volumeRingFeedback: VolumeRingFeedback? = null
+    private var microphoneFeedback: MicrophoneFeedback? = null
+
+    /** Null until the service has read the physical SW_MUTE_DEVICE state. */
+    @Volatile
+    var microphoneMuted: Boolean? = null
+        private set
+
     private var idleStartNs = 0L
     private var lastAnimationFrameIndex = -1
     private var lastAnimationKey = ""
 
     private var lastFrame = ScreenFrame()
+    private var customFrame: ScreenFrame? = null
     private var lastRing = RingFrame()
     private var testStep = 0
 
@@ -186,6 +214,8 @@ class QuasarEngine(
         lastScopeMs = 0L
         ringOverride = null
         overlayAnimation = null
+        volumeFeedback = null
+        volumeRingFeedback = null
         idleStartNs = System.nanoTime()
         lastAnimationKey = ""
         if (newMode != QuasarMode.OSCILLOSCOPE) {
@@ -240,15 +270,90 @@ class QuasarEngine(
 
     fun stopOverlayAnimation() {
         synchronized(renderLock) {
-            if (overlayAnimation != null) {
+            if (overlayAnimation != null || volumeFeedback != null || volumeRingFeedback != null) {
                 overlayAnimation = null
+                volumeFeedback = null
+                volumeRingFeedback = null
                 lastAnimationKey = ""
-                restoreAfterOverlayLocked()
+                if (!renderFeedbackLocked()) restoreAfterOverlayLocked()
             }
         }
     }
 
-    val overlayVisible: Boolean get() = overlayAnimation != null
+    val overlayVisible: Boolean
+        get() = synchronized(renderLock) { overlayAnimation != null || volumeFeedback != null || microphoneFeedback != null }
+
+    val volumeFeedbackFrameIndex: Int?
+        get() = synchronized(renderLock) {
+            volumeFeedback?.let { feedback ->
+                val elapsed = elapsedMs(feedback.startNs)
+                if (feedback.timeline.isFinished(elapsed)) null else feedback.timeline.frameIndexAt(elapsed)
+            }
+        }
+
+    val volumeFeedbackSource: String?
+        get() = synchronized(renderLock) { volumeFeedback?.takeUnless { it.timeline.isFinished(elapsedMs(it.startNs)) }?.source }
+
+    /** Rotary seeks immediately; other sources roll only when the displayed digit changes. */
+    fun showVolumeFeedback(
+        animation: GifAnimation,
+        percent: Int,
+        previousPercent: Int? = null,
+        rotary: Boolean = false,
+        pulse: GifAnimation? = null,
+        ringFrame: RingFrame? = null,
+        source: String = "system",
+    ): Unit {
+        if (animation.isEmpty) return
+        synchronized(renderLock) {
+            val plan = VolumeTimeline.plan(animation.frames.size, previousPercent, percent, rotary)
+            val current = volumeFeedback
+            val timeline = when {
+                plan.kind == VolumeTimeline.Kind.PULSE && pulse != null && !pulse.isEmpty ->
+                    AnimationTimeline(pulse, 0, pulse.frames.lastIndex, pulse.frames.last().delayMs.toLong())
+                plan.kind == VolumeTimeline.Kind.TRANSITION -> {
+                    // A rapid second press starts at the frame actually on screen.
+                    val from = current?.takeIf {
+                        it.timeline.animation === animation && !it.timeline.isFinished(elapsedMs(it.startNs))
+                    }?.let { it.timeline.frameIndexAt(elapsedMs(it.startNs)) } ?: plan.fromFrame
+                    AnimationTimeline(animation, from, plan.toFrame)
+                }
+                else -> AnimationTimeline(animation, plan.toFrame)
+            }
+            val start = nanoTime()
+            volumeFeedback = VolumeFeedback(timeline, start, source)
+            volumeRingFeedback = ringFrame?.let { VolumeRingFeedback(it.copy(), start, maxOf(1_600L, timeline.durationMs)) }
+            lastAnimationKey = ""
+            frameTickLocked()
+        }
+    }
+
+    fun clearVolumeFeedback(): Unit {
+        synchronized(renderLock) {
+            if (volumeFeedback == null && volumeRingFeedback == null) return
+            volumeFeedback = null
+            volumeRingFeedback = null
+            lastAnimationKey = ""
+            restoreAfterFeedbackLocked()
+        }
+    }
+
+    /** Updates physical state; omitted artwork initializes it without playing a clip. */
+    fun setMicrophoneMuted(muted: Boolean, animation: GifAnimation? = null, pattern: LedPattern? = null): Unit {
+        synchronized(renderLock) {
+            if (microphoneMuted == muted) return
+            microphoneMuted = muted
+            val hadFeedback = microphoneFeedback != null || volumeFeedback != null || volumeRingFeedback != null
+            microphoneFeedback = if (animation != null || pattern != null) {
+                MicrophoneFeedback(animation, pattern, nanoTime())
+            } else null
+            // Do not resume a stale volume digit when the microphone clip ends.
+            volumeFeedback = null
+            volumeRingFeedback = null
+            lastAnimationKey = ""
+            if (!renderFeedbackLocked() && hadFeedback) restoreAfterFeedbackLocked()
+        }
+    }
 
     val hasIdleAnimation: Boolean get() = idleAnimation != null
 
@@ -402,6 +507,7 @@ class QuasarEngine(
     val hasRingPattern: Boolean get() = ringPattern != null
 
     private fun repaintNow() {
+        synchronized(renderLock) { if (renderFeedbackLocked()) return }
         when (mode) {
             QuasarMode.CLOCK -> tick(LocalTime.now())
             QuasarMode.OSCILLOSCOPE -> synchronized(renderLock) { renderScopeLocked() }
@@ -412,7 +518,7 @@ class QuasarEngine(
 
     fun tick(now: LocalTime) {
         synchronized(renderLock) {
-            if (overlayAnimation != null) {
+            if (overlayVisible) {
                 frameTickLocked()
                 return
             }
@@ -441,6 +547,15 @@ class QuasarEngine(
     }
 
     private fun frameTickLocked() {
+        volumeRingFeedback?.let {
+            if (elapsedMs(it.startNs) >= it.durationMs) {
+                volumeRingFeedback = null
+                lastAnimationKey = ""
+                restoreAfterFeedbackLocked()
+                return
+            }
+        }
+        if (renderFeedbackLocked()) return
         val overlay = overlayAnimation
         if (overlay != null) {
             val elapsed = (nanoTime() - overlayStartNs) / 1_000_000L
@@ -463,6 +578,51 @@ class QuasarEngine(
         }
     }
 
+    private fun elapsedMs(startNs: Long): Long = ((nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0)
+
+    /** Feedback has its own lifetime and never replaces a user ring pattern/override. */
+    private fun renderFeedbackLocked(): Boolean {
+        val microphone = microphoneFeedback
+        if (microphone != null) {
+            val elapsed = elapsedMs(microphone.startNs)
+            if (elapsed < microphone.durationMs) {
+                val frame = microphone.animation?.let { animationRenderer.render(it, elapsed, loop = false) } ?: lastFrame.copy()
+                publish(frame, clockRenderer.renderRing(LocalTime.now().second, ringColor))
+                return true
+            }
+            microphoneFeedback = null
+            lastAnimationKey = ""
+            restoreAfterFeedbackLocked()
+            return true
+        }
+        val volume = volumeFeedback ?: return false
+        val elapsed = elapsedMs(volume.startNs)
+        if (volume.timeline.isFinished(elapsed)) {
+            volumeFeedback = null
+            lastAnimationKey = ""
+            restoreAfterFeedbackLocked()
+        } else {
+            val frame = animationRenderer.renderFrame(volume.timeline.animation, volume.timeline.frameIndexAt(elapsed))
+            publish(frame, clockRenderer.renderRing(LocalTime.now().second, ringColor))
+        }
+        return true
+    }
+
+    private fun restoreAfterFeedbackLocked(): Unit {
+        if (overlayVisible) frameTickLocked() else restoreAfterOverlayLocked()
+    }
+
+    private fun feedbackRingFrameLocked(): RingFrame? {
+        microphoneFeedback?.let { feedback ->
+            val elapsed = elapsedMs(feedback.startNs)
+            if (elapsed < feedback.durationMs) return feedback.pattern?.frameAt(elapsed)
+        }
+        volumeRingFeedback?.let { feedback ->
+            if (elapsedMs(feedback.startNs) < feedback.durationMs) return feedback.frame
+        }
+        return null
+    }
+
     /** Return directly to the selected renderer, without an idle-animation frame. */
     private fun restoreAfterOverlayLocked() {
         when (mode) {
@@ -470,7 +630,8 @@ class QuasarEngine(
             QuasarMode.OSCILLOSCOPE -> renderScopeLocked()
             QuasarMode.ANIMATION -> renderIdleLocked()
             QuasarMode.TEST -> publish(testRenderer.render(), testRenderer.chaseRing(testStep++))
-            QuasarMode.CUSTOM, QuasarMode.OFF -> publish(ScreenFrame(), RingFrame())
+            QuasarMode.CUSTOM -> publish(customFrame?.copy() ?: ScreenFrame(), RingFrame())
+            QuasarMode.OFF -> publish(ScreenFrame(), RingFrame())
         }
     }
 
@@ -562,8 +723,9 @@ class QuasarEngine(
         if (frame.width != ScreenFrame.DEFAULT_WIDTH || frame.height != ScreenFrame.DEFAULT_HEIGHT) return false
         synchronized(renderLock) {
             mode = QuasarMode.CUSTOM
+            customFrame = frame.copy()
             lastFrame = frame.copy()
-            drawScreen(frame)
+            if (!renderFeedbackLocked()) drawScreen(frame)
         }
         return true
     }
@@ -608,12 +770,14 @@ class QuasarEngine(
     fun clearAudio() = pcm.clear()
 
     private fun renderClock(now: LocalTime) {
+        if (renderFeedbackLocked()) return
         val frame = clockRenderer.render(now.hour, now.minute, now.second, now.second % 2 == 0, clockSize)
         val ringFrame = clockRenderer.renderRing(now.second, ringColor)
         publish(frame, ringFrame)
     }
 
     private fun renderScopeLocked(silent: Boolean = false) {
+        if (renderFeedbackLocked()) return
         val nowMs = System.nanoTime() / 1_000_000L
         fpsWindowFrames++
         if (fpsWindowStartMs == 0L) {
@@ -641,6 +805,7 @@ class QuasarEngine(
     }
 
     private fun renderIdleLocked() {
+        if (renderFeedbackLocked()) return
         val animation = idleAnimation
         if (animation == null) {
             publish(ScreenFrame(), activeRingPatternLocked() ?: clockRenderer.renderRing(LocalTime.now().second, ringColor))
@@ -681,7 +846,7 @@ class QuasarEngine(
         lastFrame = frame
         val override = ringOverride
         val pattern = if (override == null) ringPatternFrameLocked() else null
-        val base = override ?: pattern ?: ringFrame
+        val base = feedbackRingFrameLocked() ?: override ?: pattern ?: ringFrame
         lastRing = if (ringEnabled) base.rotated(ringOrigin) else RingFrame(base.size)
         drawScreen(frame)
         drawRing(lastRing)
