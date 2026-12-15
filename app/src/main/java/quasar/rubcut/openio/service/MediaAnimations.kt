@@ -1,12 +1,10 @@
 package quasar.rubcut.openio.service
 
-import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
 import quasar.rubcut.openio.data.anim.AnimationStore
 import quasar.rubcut.openio.domain.QuasarEngine
 import java.util.concurrent.Executor
-import java.util.concurrent.atomic.AtomicReference
 
 /**
  * The stock-io behaviour the app never had: short overlay animations that
@@ -14,111 +12,68 @@ import java.util.concurrent.atomic.AtomicReference
  * bundled clip from the original io (`media/25x16_Resume.gif`,
  * `media/25x16_Pause.gif`, …) plays once over whatever the panel currently
  * shows and then disappears. Every event is individually configurable or
- * switchable off; the whole system has its own master switch and is disabled
- * by default.
+ * switchable off; the stock resume/pause pair is enabled by default and an
+ * explicitly saved opt-out is preserved.
  *
- * State transitions come from [PlaybackMonitor] (2 s poll + playback
- * callbacks). A short settle delay filters UI click sounds from real
- * play/pause transitions.
+ * State transitions come directly from [PlaybackMonitor]. Clips are decoded
+ * before display acquisition, independently of root and capture operations.
  */
 class MediaAnimations(
-    context: Context,
     private val engine: QuasarEngine,
     private val animations: AnimationStore,
     private val prefs: SharedPreferences,
     private val worker: Executor,
     private val emitEvent: (String, (org.json.JSONObject) -> Unit) -> Unit,
 ) {
-    data class Config(
-        val enabled: Boolean,
-        val play: String?,
-        val pause: String?,
-        val stop: String?,
+    private val player = MediaAnimationPlayer(
+        loadConfig(),
+        load = { id ->
+            runCatching { animations.load(id) }
+                .onFailure { Log.w(TAG, "media animation $id: ${it.message}") }.getOrNull()
+        },
+        show = { animation -> engine.playOverlayAnimation(animation, loop = false) },
+        onPlayed = { state, id ->
+            emitEvent("media_anim") {
+                it.put("state", state.name.lowercase())
+                it.put("id", id)
+            }
+        },
     )
 
-    private var masterEnabled: () -> Boolean = { true }
-    private val pendingState = AtomicReference<MediaState?>(null)
-    private var pendingSinceMs = 0L
-    private var lastFiredState: MediaState? = null
-
-    var config: Config = loadConfig()
-        private set
+    val config: MediaAnimationPlayer.Config get() = player.config
 
     fun setMasterEnabled(enabled: Boolean) {
-        masterEnabled = { enabled }
+        player.setActive(enabled)
     }
 
     fun updateConfig(enabled: Boolean? = null, play: String? = null, pause: String? = null, stop: String? = null) {
-        val next = Config(
+        val next = MediaAnimationPlayer.Config(
             enabled = enabled ?: config.enabled,
             play = play?.takeIf { it.isNotBlank() } ?: (play ?: config.play),
             pause = pause?.takeIf { it.isNotBlank() } ?: (pause ?: config.pause),
             stop = stop?.takeIf { it.isNotBlank() } ?: (stop ?: config.stop),
         )
-        config = next
+        player.configure(next)
         prefs.edit()
             .putBoolean(KEY_ENABLED, next.enabled)
             .putString(KEY_PLAY, next.play)
             .putString(KEY_PAUSE, next.pause)
             .putString(KEY_STOP, next.stop)
             .apply()
-        if (!next.enabled) {
-            pendingState.set(null)
-            lastFiredState = null
-        }
+        worker.execute { prepare() }
     }
 
-    private fun loadConfig(): Config = Config(
-        enabled = prefs.getBoolean(KEY_ENABLED, false),
+    private fun loadConfig(): MediaAnimationPlayer.Config = MediaAnimationPlayer.Config(
+        enabled = prefs.getBoolean(KEY_ENABLED, true),
         play = prefs.getString(KEY_PLAY, DEFAULT_PLAY),
         pause = prefs.getString(KEY_PAUSE, DEFAULT_PAUSE),
         stop = prefs.getString(KEY_STOP, null),
     )
 
-    /**
-     * Called ~every second by the scheduler. Reads the fresh media state and
-     * fires the configured overlay after the settle delay. Cheap when the
-     * system is off.
-     */
-    fun poll() {
-        if (!config.enabled || !masterEnabled()) return
-        val state = playbackState?.invoke() ?: return
-        if (state == lastFiredState && pendingState.get() == null) return
-        val now = System.currentTimeMillis()
-        val settleMs = when (state) {
-            MediaState.PLAYING -> PLAY_SETTLE_MS
-            MediaState.PAUSED -> PAUSE_SETTLE_MS
-            MediaState.STOPPED -> STOP_SETTLE_MS
-        }
-        if (pendingState.get() != state) {
-            pendingState.set(state)
-            pendingSinceMs = now
-        }
-        if (now - pendingSinceMs < settleMs) return
-        pendingState.set(null)
-        lastFiredState = state
-        val id = when (state) {
-            MediaState.PLAYING -> config.play
-            MediaState.PAUSED -> config.pause
-            MediaState.STOPPED -> config.stop
-        }
-        val clip = id?.takeIf { it.isNotBlank() } ?: return
-        worker.execute {
-            try {
-                val animation = animations.load(clip) ?: return@execute
-                engine.playOverlayAnimation(animation, loop = false)
-                emitEvent("media_anim") {
-                    it.put("state", state.name.lowercase())
-                    it.put("id", clip)
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "media animation ${clip}: ${e.message}")
-            }
-        }
-    }
+    fun prepare() = player.prepare()
 
-    /** Wired by the service so the controller does not own the monitor. */
-    var playbackState: (() -> MediaState?)? = null
+    /** Service serializes this call with its automatic mode transition. */
+    fun onPlaybackState(state: MediaState) = player.onState(state)
 
     fun toJson(): String {
         val value = org.json.JSONObject()
@@ -140,8 +95,5 @@ class MediaAnimations(
         const val DEFAULT_PLAY = "media/25x16_Resume.gif"
         const val DEFAULT_PAUSE = "media/25x16_Pause.gif"
 
-        private const val PLAY_SETTLE_MS = 800L
-        private const val PAUSE_SETTLE_MS = 800L
-        private const val STOP_SETTLE_MS = 3000L
     }
 }

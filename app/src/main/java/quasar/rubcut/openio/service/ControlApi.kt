@@ -13,11 +13,15 @@ interface ControlApi {
     fun drawRing(rgb888: ByteArray): Boolean
     fun setMode(mode: String): Boolean
     fun setController(controller: String): Boolean
+    fun setDisplayLease(action: String): String
     fun setAutoDetection(source: String?, silenceMs: Int?, startMs: Int? = null): Boolean
     fun freezeSdk(): Boolean
     fun unfreezeSdk(): Boolean
+    fun setSdkProcessRunning(running: Boolean): Boolean
     fun playTone(frequencyHz: Double, durationMs: Int): Boolean
     fun setVolume(volume: Float): Boolean
+    fun bluetoothJson(): String
+    fun setBluetooth(mode: String?, receiverName: String?, senderName: String?, pair: Boolean = false): String
     fun setRingColor(rgb: Int): Boolean
     fun setRingEnabled(enabled: Boolean): Boolean
     fun setModeRingEnabled(mode: String, enabled: Boolean): Boolean
@@ -75,6 +79,8 @@ interface ControlApi {
     fun setRemapBinding(key: String, action: String): Boolean
     fun resetRemapBindings(): Boolean
     fun activateAlice(): Boolean
+    fun aliceButtonJson(choices: Boolean = false): String
+    fun configureAliceButton(json: String, test: Boolean): String
 
     fun micPcm(maxSamples: Int): ShortArray
     fun micRms(): Double

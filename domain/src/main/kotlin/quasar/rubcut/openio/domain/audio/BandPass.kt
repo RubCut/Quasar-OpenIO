@@ -24,9 +24,12 @@ enum class ScopeBand(
 
     val centerHz: Double get() = (lowHz + highHz) / 2.0
 
-    /** Samples per screen: ~3 cycles of the band centre, clamped to the panel. */
-    fun windowSamples(sampleRate: Int): Int =
+    /** Full mix uses a 20 ms sweep; isolated bands show ~3 cycles of their centre. */
+    fun windowSamples(sampleRate: Int): Int = if (this == FULL) {
+        (sampleRate * 20 / 1000).coerceAtLeast(1)
+    } else {
         (sampleRate / centerHz * 3.0).toInt().coerceIn(24, 512)
+    }
 
     companion object {
         fun fromId(id: String?): ScopeBand =

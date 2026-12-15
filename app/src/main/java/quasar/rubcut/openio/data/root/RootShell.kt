@@ -4,26 +4,65 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /**
- * Thin, explicit wrapper around KernelSU's su. Every privileged action is a
- * separate Runtime.exec-like call; there are no shell loops in native code and
- * no long-lived root shell.
+ * Explicit wrapper around KernelSU's su. Bounded commands each own a child;
+ * callers starting a supervisor own its streams and lifecycle themselves.
  */
-class RootShell(private val defaultTimeoutMs: Long = 20_000L) {
+class RootShell internal constructor(
+    private val defaultTimeoutMs: Long,
+    private val suCandidates: List<String>,
+    private val processStarter: (List<String>) -> Process,
+) {
+    constructor(defaultTimeoutMs: Long = 20_000L) : this(defaultTimeoutMs, SU_CANDIDATES, { command ->
+        ProcessBuilder(command).redirectErrorStream(true).start()
+    })
+
+    @Volatile private var selectedSu: String? = null
+
     data class Result(
         val exitCode: Int,
         val output: String,
         val timedOut: Boolean = false,
+        val started: Boolean = true,
     ) {
-        val ok: Boolean get() = exitCode == 0 && !timedOut
+        val ok: Boolean get() = started && exitCode == 0 && !timedOut
+        val isRoot: Boolean get() = ok && ROOT_UID.containsMatchIn(output)
     }
 
-    fun run(command: String, timeoutMs: Long = defaultTimeoutMs): Result {
+    fun run(command: String, timeoutMs: Long = defaultTimeoutMs): Result =
+        runProcess({ start(command) }, timeoutMs)
+
+    /** Run the narrowly-scoped audio controller in init's global mount namespace. */
+    fun runAsInit(command: String, timeoutMs: Long = defaultTimeoutMs): Result =
+        runProcess({ startSu(listOf("-M", "-Z", "u:r:init:s0", "-c", command)) }, timeoutMs)
+
+    /** Caller owns the streams and lifecycle of a long-running root child. */
+    @Throws(IOException::class)
+    fun start(command: String): Process = startSu(listOf("-c", command))
+
+    private fun startSu(arguments: List<String>): Process {
+        val failures = mutableListOf<String>()
+        val candidates = (listOfNotNull(selectedSu) + suCandidates).distinct()
+        for (candidate in candidates) {
+            try {
+                val process = processStarter(listOf(candidate) + arguments)
+                selectedSu = candidate
+                return process
+            } catch (error: IOException) {
+                if (selectedSu == candidate) selectedSu = null
+                failures += "$candidate: ${error.message ?: error.javaClass.simpleName}"
+            }
+        }
+        // Only a failed spawn permits another path. Never replay a command
+        // after su started: its exit code (including an authorization denial)
+        // is authoritative and it may already have changed the device.
+        throw IOException("su start failed: ${failures.joinToString("; ")}")
+    }
+
+    private fun runProcess(start: () -> Process, timeoutMs: Long): Result {
         val process = try {
-            ProcessBuilder("su", "-c", command)
-                .redirectErrorStream(true)
-                .start()
+            start()
         } catch (e: IOException) {
-            return Result(127, "su unavailable: ${e.message}")
+            return Result(127, e.message ?: "su start failed", started = false)
         }
         val output = StringBuilder()
         val reader = Thread({
@@ -65,7 +104,9 @@ class RootShell(private val defaultTimeoutMs: Long = 20_000L) {
     fun runScript(script: String, timeoutMs: Long = defaultTimeoutMs): Result =
         run("sh -c ${shellQuote(script)}", timeoutMs)
 
-    fun isRoot(): Boolean = run("id").let { it.ok && it.output.contains("uid=0(root)") }
+    fun checkRoot(): Result = run("id")
+
+    fun isRoot(): Boolean = checkRoot().isRoot
 
     fun sdkPids(): List<Int> {
         val result = run("pidof com.yandex.io.sdk")
@@ -84,6 +125,15 @@ class RootShell(private val defaultTimeoutMs: Long = 20_000L) {
     }
 
     companion object {
+        private val ROOT_UID = Regex("^uid=0(?:\\(|\\s|$)", RegexOption.MULTILINE)
+        private val SU_CANDIDATES = listOf(
+            "/system/bin/su",
+            "/sbin/su",
+            "/system/xbin/su",
+            "/dev/yandex-ksu/ksu-su",
+            "su",
+        )
+
         fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
     }
 }

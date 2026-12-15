@@ -19,9 +19,11 @@ import quasar.rubcut.openio.domain.render.GifAnimation
 import quasar.rubcut.openio.domain.render.GifDecoder
 import quasar.rubcut.openio.domain.render.OscilloscopeRenderer
 import quasar.rubcut.openio.domain.render.SpectrogramStyle
+import quasar.rubcut.openio.domain.render.SpectrogramRenderer
 import quasar.rubcut.openio.domain.render.StockFrameSource
 import quasar.rubcut.openio.domain.render.TestPatternRenderer
 import quasar.rubcut.openio.domain.render.VolumeTimeline
+import quasar.rubcut.openio.domain.render.VinylRenderer
 import java.time.LocalTime
 
 /**
@@ -34,11 +36,27 @@ class QuasarEngine(
     private val clockRenderer: ClockRenderer = ClockRenderer(),
     private val scopeRenderer: OscilloscopeRenderer = OscilloscopeRenderer(),
     private val testRenderer: TestPatternRenderer = TestPatternRenderer(),
-    @Suppress("UNUSED_PARAMETER") stockFrames: StockFrameSource? = null,
+    stockFrames: StockFrameSource? = null,
     private val nanoTime: () -> Long = System::nanoTime,
 ) {
     private val pcm = PcmRingBuffer(8192)
     private val renderLock = Any()
+    private val spectrogram = SpectrogramRenderer(stock = stockFrames, nanoTime = nanoTime)
+    private val vinyl = VinylRenderer()
+    @Volatile private var playbackActive = false
+
+    val vinylState: VinylRenderer.State?
+        get() = if (scopeStyle == SpectrogramStyle.VINYL) vinyl.state(nanoTime() / 1_000_000L) else null
+
+    /** Also resets a manually selected record when playback resumes in place. */
+    fun setPlaybackActive(active: Boolean) {
+        synchronized(renderLock) {
+            if (active && !playbackActive && scopeStyle == SpectrogramStyle.VINYL) {
+                vinyl.reset(nanoTime() / 1_000_000L)
+            }
+            playbackActive = active
+        }
+    }
 
     @Volatile
     var mode: QuasarMode = QuasarMode.CLOCK
@@ -104,7 +122,7 @@ class QuasarEngine(
     private var ringOverride: RingFrame? = null
 
     @Volatile
-    private var lastScopeMs = 0L
+    private var nextScopeMs = 0L
 
     /** Incremented for every captured block, so the scope only repaints fresh audio. */
     @Volatile
@@ -130,10 +148,13 @@ class QuasarEngine(
 
     private val animationRenderer = AnimationRenderer()
 
-    /** The visualiser is a single waveform; stock spectrum presets are gone. */
+    /** All visualizers share the display slot. */
     @Volatile
     var scopeStyle: SpectrogramStyle = SpectrogramStyle.WAVE_TRACE
         private set
+
+    val activeScopeStyle: SpectrogramStyle
+        get() = synchronized(renderLock) { if (scopeStyle == SpectrogramStyle.RANDOM) spectrogram.activeStyle ?: scopeStyle else scopeStyle }
 
     /** Kept in the status API for older clients; always false. */
     @Volatile
@@ -208,10 +229,13 @@ class QuasarEngine(
         scopeRenderer.setSmoothMs(scopeSmoothMs)
     }
 
-    fun setMode(newMode: QuasarMode) {
+    fun setMode(newMode: QuasarMode): Unit = synchronized(renderLock) {
+        if (newMode == QuasarMode.OSCILLOSCOPE && mode != newMode && scopeStyle == SpectrogramStyle.VINYL) {
+            vinyl.reset(nanoTime() / 1_000_000L)
+        }
         mode = newMode
         testStep = 0
-        lastScopeMs = 0L
+        nextScopeMs = 0L
         ringOverride = null
         overlayAnimation = null
         volumeFeedback = null
@@ -224,12 +248,10 @@ class QuasarEngine(
         }
         if (newMode == QuasarMode.CUSTOM) return
         if (newMode == QuasarMode.OFF) {
-            synchronized(renderLock) {
-                lastFrame = ScreenFrame()
-                lastRing = RingFrame()
-                drawScreen(lastFrame)
-                drawRing(lastRing)
-            }
+            lastFrame = ScreenFrame()
+            lastRing = RingFrame()
+            drawScreen(lastFrame)
+            drawRing(lastRing)
             return
         }
         tick(LocalTime.now())
@@ -265,6 +287,7 @@ class QuasarEngine(
             overlayLoop = loop
             overlayStartNs = nanoTime()
             lastAnimationKey = ""
+            frameTickLocked()
         }
     }
 
@@ -360,7 +383,7 @@ class QuasarEngine(
     fun setRingColor(rgb: Int) {
         ringColor = rgb and 0xFFFFFF
         if (mode == QuasarMode.CLOCK || mode == QuasarMode.OSCILLOSCOPE) {
-            lastScopeMs = 0L
+            nextScopeMs = 0L
             if (mode == QuasarMode.CLOCK) {
                 tick(LocalTime.now())
             } else {
@@ -371,7 +394,7 @@ class QuasarEngine(
 
     fun setScopeFps(fps: Int) {
         scopeFps = fps.coerceIn(1, MAX_SCOPE_FPS)
-        lastScopeMs = 0L
+        nextScopeMs = 0L
         if (mode == QuasarMode.OSCILLOSCOPE) {
             synchronized(renderLock) { renderScopeLocked() }
         }
@@ -379,7 +402,7 @@ class QuasarEngine(
 
     fun setScopeSensitivity(value: Float) {
         scopeSensitivity = value.coerceIn(OscilloscopeRenderer.MIN_SENSITIVITY, OscilloscopeRenderer.MAX_SENSITIVITY)
-        lastScopeMs = 0L
+        nextScopeMs = 0L
         if (mode == QuasarMode.OSCILLOSCOPE) {
             synchronized(renderLock) { renderScopeLocked() }
         }
@@ -389,14 +412,14 @@ class QuasarEngine(
         // Spectrum presets were removed: the ring always shows the VU level.
         // The setter stays so old clients and saved settings keep working.
         ringSpectrum = false
-        lastScopeMs = 0L
+        nextScopeMs = 0L
         if (mode == QuasarMode.OSCILLOSCOPE) synchronized(renderLock) { renderScopeLocked() }
     }
 
     fun setScopeSmooth(ms: Int) {
         scopeSmoothMs = ms.coerceIn(0, OscilloscopeRenderer.MAX_SMOOTH_MS)
         scopeRenderer.setSmoothMs(scopeSmoothMs)
-        lastScopeMs = 0L
+        nextScopeMs = 0L
         if (mode == QuasarMode.OSCILLOSCOPE) {
             synchronized(renderLock) { renderScopeLocked() }
         }
@@ -420,7 +443,7 @@ class QuasarEngine(
     }
 
     private fun refreshRingEnabled() {
-        lastScopeMs = 0L
+        nextScopeMs = 0L
         if (mode == QuasarMode.CLOCK) {
             tick(LocalTime.now())
         } else if (mode == QuasarMode.OSCILLOSCOPE) {
@@ -436,7 +459,7 @@ class QuasarEngine(
     /** Blanks or restores the 25×16 screen output; the render mode is kept. */
     fun setScreenEnabled(enabled: Boolean) {
         screenEnabled = enabled
-        lastScopeMs = 0L
+        nextScopeMs = 0L
         if (!enabled) {
             synchronized(renderLock) {
                 lastFrame = ScreenFrame()
@@ -471,18 +494,21 @@ class QuasarEngine(
     fun setScopeBand(band: ScopeBand) {
         scopeBand = band
         bandPass = null
-        lastScopeMs = 0L
+        nextScopeMs = 0L
         if (mode == QuasarMode.OSCILLOSCOPE) {
             synchronized(renderLock) { renderScopeLocked() }
         }
     }
 
-    /** Kept for older callers: the screen always renders the waveform. */
+    /** Selects a visualizer without changing its shared FPS or sensitivity. */
     fun setScopeStyle(style: SpectrogramStyle) {
-        scopeStyle = SpectrogramStyle.WAVE_TRACE
-        lastScopeMs = 0L
-        if (mode == QuasarMode.OSCILLOSCOPE) {
-            synchronized(renderLock) { renderScopeLocked() }
+        synchronized(renderLock) {
+            if (scopeStyle == style) return
+            scopeStyle = style
+            spectrogram.reset()
+            if (style == SpectrogramStyle.VINYL) vinyl.reset(nanoTime() / 1_000_000L)
+            nextScopeMs = 0L
+            if (mode == QuasarMode.OSCILLOSCOPE) renderScopeLocked()
         }
     }
 
@@ -569,7 +595,7 @@ class QuasarEngine(
             return
         }
         when (mode) {
-            QuasarMode.OSCILLOSCOPE -> if (scopeDue()) renderScopeIfDirtyLocked()
+            QuasarMode.OSCILLOSCOPE -> renderScopeIfDueLocked()
             QuasarMode.ANIMATION -> renderIdleLocked()
             QuasarMode.AUTO -> if (ringPattern != null) ringTickLocked() else renderClock(LocalTime.now())
             QuasarMode.CLOCK, QuasarMode.TEST ->
@@ -673,8 +699,14 @@ class QuasarEngine(
      * are treated as stale and fed to the renderer as silence, which is what
      * starts the configured fade-out instead of freezing the last frame.
      */
-    private fun renderScopeIfDirtyLocked() {
-        val nowMs = System.nanoTime() / 1_000_000L
+    private fun renderScopeIfDirtyLocked(): Boolean {
+        if (scopeStyle == SpectrogramStyle.VINYL) {
+            // Rotation and the zoom return keep moving between capture blocks
+            // and during silence; only new capture blocks feed beat detection.
+            renderScopeLocked()
+            return true
+        }
+        val nowMs = nanoTime() / 1_000_000L
         val seq = pcmSeq
         val stale = lastPcmMs == 0L || nowMs - lastPcmMs > PCM_STALE_MS
         if (seq != renderedPcmSeq) {
@@ -685,20 +717,25 @@ class QuasarEngine(
                 lastSilenceRenderMs = 0L
                 renderScopeLocked()
             }
-            return
+            return true
         }
+        // A display tick between capture polls is not silence. Hold the last
+        // trace until new samples arrive or capture really becomes stale.
+        if (!stale) return false
         // While the trace fades, repaint at the visualiser cadence so the
         // decay is smooth rather than a once-a-second snap.
-        if (scopeRenderer.isDecaying) {
+        if (if (scopeStyle == SpectrogramStyle.WAVE_TRACE) scopeRenderer.isDecaying else spectrogram.isDecaying) {
             renderScopeLocked(silent = true)
-            return
+            return true
         }
         // No audio at all: refresh the flat trace once a second so a stopped
         // stream never leaves a stale waveform on the panel.
         if (nowMs - lastSilenceRenderMs >= SILENCE_REFRESH_MS) {
             lastSilenceRenderMs = nowMs
             renderScopeLocked(silent = true)
+            return true
         }
+        return false
     }
 
     /** Kept for callers that only need the visualiser cadence. */
@@ -706,9 +743,12 @@ class QuasarEngine(
 
     /** Called from the audio capture thread. */
     fun onAudioChunk(chunk: AudioChunk) {
+        if (scopeStyle == SpectrogramStyle.VINYL && mode == QuasarMode.OSCILLOSCOPE) {
+            vinyl.observe(chunk.samples, chunk.sampleRate, nanoTime() / 1_000_000L)
+        }
         pcm.write(chunk.samples)
         pcmSeq++
-        lastPcmMs = System.nanoTime() / 1_000_000L
+        lastPcmMs = nanoTime() / 1_000_000L
         // Rendering happens on the timer thread (scopeTick) so the panel gets
         // a stable cadence and never two identical frames in a row.
     }
@@ -752,7 +792,7 @@ class QuasarEngine(
     fun clearRingOverride() {
         synchronized(renderLock) {
             ringOverride = null
-            lastScopeMs = 0L
+            nextScopeMs = 0L
         }
     }
 
@@ -778,7 +818,7 @@ class QuasarEngine(
 
     private fun renderScopeLocked(silent: Boolean = false) {
         if (renderFeedbackLocked()) return
-        val nowMs = System.nanoTime() / 1_000_000L
+        val nowMs = nanoTime() / 1_000_000L
         fpsWindowFrames++
         if (fpsWindowStartMs == 0L) {
             fpsWindowStartMs = nowMs
@@ -787,14 +827,22 @@ class QuasarEngine(
             fpsWindowStartMs = nowMs
             fpsWindowFrames = 0
         }
-        val samples = if (silent) ShortArray(0) else pcm.snapshot(OscilloscopeRenderer.DEFAULT_WINDOW * 8)
+        // Keep the same short history for the band filters and ring meter,
+        // independent of the main scope's time base.
+        val samples = if (silent) ShortArray(0) else pcm.snapshot(512)
         // A pack-provided ring pattern is an explicit user choice, so it wins
         // over the generated clock/VU ring while it is playing.
         val ringFrame = activeRingPatternLocked()
             ?: scopeRenderer.renderRing(samples, ringColor, scopeSensitivity)
-        val filtered = if (silent) samples else filterForBand(samples)
-        val window = scopeBand.windowSamples(PCM_RATE)
-        val frame = scopeRenderer.render(filtered, window, scopeSensitivity)
+        val frame = if (scopeStyle == SpectrogramStyle.VINYL) {
+            vinyl.render(nowMs)
+        } else if (scopeStyle == SpectrogramStyle.WAVE_TRACE) {
+            val filtered = if (silent) samples else filterForBand(samples)
+            val window = scopeBand.windowSamples(PCM_RATE)
+            scopeRenderer.render(filtered, window, scopeSensitivity)
+        } else {
+            spectrogram.render(samples, scopeStyle, scopeSensitivity)
+        }
         publish(frame, ringFrame)
     }
 
@@ -832,14 +880,21 @@ class QuasarEngine(
         return if (ringEnabled) frame.rotated(ringOrigin) else RingFrame(frame.size)
     }
 
-    /** Returns true at most [scopeFps] times per second. Caller holds renderLock. */
-    private fun scopeDue(): Boolean {
+    /** Reserve the next deadline only after a frame was rendered. Caller holds renderLock. */
+    private fun renderScopeIfDueLocked() {
         // Monotonic clock: a wall-clock jump must not stall the visualiser.
-        val now = System.nanoTime() / 1_000_000L
+        val now = nanoTime() / 1_000_000L
         val interval = 1000L / scopeFps.coerceIn(1, MAX_SCOPE_FPS)
-        if (now - lastScopeMs < interval) return false
-        lastScopeMs = now
-        return true
+        if (now < nextScopeMs) return
+        // Capture and display have independent clocks. If PCM arrives just
+        // after this tick, leave the deadline due so the next tick can draw it.
+        // Consuming an empty slot discards otherwise timely capture blocks.
+        if (!renderScopeIfDirtyLocked()) return
+        // Keep a deadline: resetting it to a slightly late timer wakeup makes
+        // the next on-time tick miss its slot, turning 50 fps into ~33 fps.
+        // Skip an old deadline after a real stall; never replay a frame backlog.
+        nextScopeMs = if (nextScopeMs == 0L || now - nextScopeMs >= interval) now + interval
+            else nextScopeMs + interval
     }
 
     private fun publish(frame: ScreenFrame, ringFrame: RingFrame) {

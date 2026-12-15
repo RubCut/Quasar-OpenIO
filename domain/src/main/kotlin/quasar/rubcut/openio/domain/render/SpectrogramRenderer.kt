@@ -14,7 +14,7 @@ import kotlin.random.Random
  * The stock `SpectrogramAnimation` is not a file in `/data`: the daemon builds
  * it from a named preset (`barsBottom`, `barsCenter`, `waveCenter`, `flame`,
  * `pads`, `bricksSmall`, `random`). The values below mirror the preset JSON
- * that the Station Max reports to the cloud, so the 25x16 panel gets the same
+ * extracted from firmware 921, so the 25x16 panel gets the same
  * family of looks instead of only our oscilloscope trace.
  *
  * Everything stays monochrome: the front matrix is a white LED panel, shading
@@ -53,17 +53,27 @@ enum class SpectrogramStyle(
         frequencyMax = 8000.0,
     ),
 
-    /** `barsBottom`: 25 one-pixel bars growing from the bottom edge. */
+    VINYL(
+        id = "vinyl",
+        builtin = "vinyl",
+        kind = Kind.VINYL,
+        bandCount = 0,
+        frequencyMin = 30.0,
+        frequencyMax = 190.0,
+    ),
+
+    /** `barsBottom`: 18 bands interpolated into one-pixel bars. */
     BARS_BOTTOM(
         id = "barsBottom",
         builtin = "spectrogram:barsBottom",
         kind = Kind.BARS,
-        bandCount = 25,
+        bandCount = 18,
         frequencyMin = 40.0,
         frequencyMax = 3000.0,
         origin = Origin.BOTTOM,
         barWidth = 1,
         brightnessFading = 0.2f,
+        splineOrder = 10,
     ),
 
     /** `barsCenter`: symmetric bars around the middle row. */
@@ -96,16 +106,17 @@ enum class SpectrogramStyle(
         splineOrder = 5,
     ),
 
-    /** `flame`: flickering bars from the bottom edge. */
+    /** `flame`: filled curve from the bottom edge. */
     FLAME(
         id = "flame",
         builtin = "spectrogram:flame",
         kind = Kind.FLAME,
-        bandCount = 25,
+        bandCount = 18,
         frequencyMin = 40.0,
-        frequencyMax = 4000.0,
+        frequencyMax = 3000.0,
         origin = Origin.BOTTOM,
         barWidth = 0,
+        splineOrder = 10,
     ),
 
     /** `pads`: 6x4 grid of square pads. */
@@ -125,7 +136,7 @@ enum class SpectrogramStyle(
         brightnessGamma = 0.5f,
     ),
 
-    /** `bricksSmall`: 2x1 bricks with a falling top brick. */
+    /** `bricksSmall`: 2x1 bricks separated by black pixels. */
     BRICKS(
         id = "bricksSmall",
         builtin = "spectrogram:bricksSmall",
@@ -150,7 +161,7 @@ enum class SpectrogramStyle(
         randomPresets = listOf("flame", "waveCenter", "pads", "barsBottom", "barsCenter", "bricksSmall"),
     );
 
-    enum class Kind { TRACE, BARS, WAVE, FLAME, PADS, BRICKS, RANDOM }
+    enum class Kind { TRACE, VINYL, BARS, WAVE, FLAME, PADS, BRICKS, RANDOM }
 
     enum class Origin { BOTTOM, CENTER }
 
@@ -180,13 +191,15 @@ enum class SpectrogramStyle(
 class SpectrogramRenderer(
     private val sampleRate: Int = 16_000,
     private val stock: StockFrameSource? = null,
+    private val nanoTime: () -> Long = System::nanoTime,
 ) {
     private var levels = FloatArray(MAX_BANDS)
     private var activeId = ""
-    private var frameCounter = 0L
+    val activeStyle: SpectrogramStyle? get() = SpectrogramStyle.fromId(activeId)
 
     private var randomStyle: SpectrogramStyle? = null
     private var randomStartNs = 0L
+    val isDecaying: Boolean get() = levels.any { it > 0f }
 
     fun render(
         samples: ShortArray,
@@ -194,7 +207,6 @@ class SpectrogramRenderer(
         sensitivity: Float = 1f,
         fftSize: Int = DEFAULT_FFT_SIZE,
     ): ScreenFrame {
-        frameCounter++
         val active = resolve(style)
         if (active.id != activeId) {
             activeId = active.id
@@ -216,11 +228,12 @@ class SpectrogramRenderer(
         }
         when (active.kind) {
             SpectrogramStyle.Kind.TRACE,
+            SpectrogramStyle.Kind.VINYL,
             SpectrogramStyle.Kind.RANDOM,
-            -> Unit // TRACE is handled by OscilloscopeRenderer; RANDOM is resolved above.
+            -> Unit // TRACE/VINYL have their own renderers; RANDOM is resolved above.
             SpectrogramStyle.Kind.BARS -> drawBars(frame, active)
             SpectrogramStyle.Kind.WAVE -> drawWave(frame, active)
-            SpectrogramStyle.Kind.FLAME -> drawFlame(frame)
+            SpectrogramStyle.Kind.FLAME -> drawWave(frame, active)
             SpectrogramStyle.Kind.PADS -> drawPads(frame, active)
             SpectrogramStyle.Kind.BRICKS -> drawBricks(frame, active)
         }
@@ -237,14 +250,14 @@ class SpectrogramRenderer(
 
     private fun resolve(style: SpectrogramStyle): SpectrogramStyle {
         if (style.kind != SpectrogramStyle.Kind.RANDOM) return style
-        val now = System.nanoTime()
+        val now = nanoTime()
         if (randomStyle == null || now - randomStartNs >= RANDOM_INTERVAL_NS) {
             val pool = style.randomPresets
                 .mapNotNull { id -> SpectrogramStyle.entries.firstOrNull { it.id == id } }
                 .filter { it.kind != SpectrogramStyle.Kind.TRACE }
             if (pool.isNotEmpty()) {
-                val next = if (pool.size == 1) 0 else Random(now).nextInt(pool.size)
-                randomStyle = pool[next]
+                val candidates = pool.filter { it != randomStyle }.ifEmpty { pool }
+                randomStyle = candidates[Random(now).nextInt(candidates.size)]
                 randomStartNs = now
             }
         }
@@ -302,13 +315,15 @@ class SpectrogramRenderer(
             val target = if (peak < gate || peak < MIN_MAGNITUDE || framePeak <= 0f) {
                 0f
             } else {
-                Fft.level(peak * gain, FLOOR_DB)
+                // FFT magnitudes are sums; divide by the Hann coherent gain
+                // before mapping to dB, otherwise almost every band clips.
+                Fft.level(peak * gain * 4f / size, FLOOR_DB)
             }
             val old = levels[band]
             levels[band] = if (target > old) {
                 target
             } else {
-                max(0f, old * style.bandSmoothingFactor.coerceIn(0.05f, 0.99f))
+                max(target, old * style.bandSmoothingFactor.coerceIn(0.05f, 0.99f))
             }
             if (levels[band] < CUTOFF) levels[band] = 0f
         }
@@ -328,9 +343,8 @@ class SpectrogramRenderer(
             val ratio = i.toDouble() / count
             out[i] = (low * kotlin.math.exp(span * ratio)).toInt().coerceIn(low, lastBin)
         }
-        for (i in 1..count) {
-            if (out[i] <= out[i - 1]) out[i] = (out[i - 1] + 1).coerceAtMost(lastBin)
-        }
+        // Narrow low-frequency bands share a bin. Pushing every edge forward
+        // silently moves those bands outside the preset's frequency window.
         out[count] = high
         return out
     }
@@ -382,7 +396,8 @@ class SpectrogramRenderer(
         val height = frame.height
         val width = frame.width
         val center = height / 2
-        val amp = center.coerceAtLeast(1)
+        val centered = style.origin == SpectrogramStyle.Origin.CENTER
+        val amp = (if (centered) center else height).coerceAtLeast(1)
         val points = spline(levels, width)
         for (x in 0 until width) {
             val value = points[x].coerceIn(0f, 1f)
@@ -390,8 +405,12 @@ class SpectrogramRenderer(
             if (h <= 0) continue
             for (i in 0 until h) {
                 val color = shade(fadeExponent(i, h, style.brightnessFading))
-                frame.set(x, center - 1 - i, color)
-                frame.set(x, center + i, color)
+                if (centered) {
+                    frame.set(x, center - 1 - i, color)
+                    frame.set(x, center + i, color)
+                } else {
+                    frame.set(x, height - 1 - i, color)
+                }
             }
         }
     }
@@ -425,31 +444,11 @@ class SpectrogramRenderer(
         return out
     }
 
-    private fun drawFlame(frame: ScreenFrame) {
-        val height = frame.height
-        val bars = frame.width.coerceAtMost(levels.size)
-        for (bar in 0 until bars) {
-            val level = levels[bar * levels.size / bars].coerceIn(0f, 1f)
-            if (level <= 0f) continue
-            val random = Random(frameCounter * 31 + bar)
-            val jitter = if (level > 0.05f) random.nextInt(-1, 2) else 0
-            val h = (level * height).roundToInt().plus(jitter).coerceIn(1, height)
-            for (i in 0 until h) {
-                val y = height - h + i
-                var fade = 0.30f + 0.70f * (i.toFloat() / h.coerceAtLeast(1))
-                if (i == h - 1 && random.nextFloat() < 0.25f) fade *= 0.55f
-                frame.set(bar, y, shade(fade))
-            }
-        }
-    }
-
     /**
-     * `pads`: a 6x4 grid of 3x3 pads with a 1px gap. The native code anchors
-     * the grid to the panel edges: the lowest row sits flush on the bottom
-     * edge (`y = height - cell - rowAbove * pitch`, i.e. y 13..15 on a
-     * 16-tall panel; anchoring it from `offsetY` instead made the bottom row
-     * overflow and clip), and `offsetX = 2` centers the 24px-wide grid in
-     * the 25px row. The native code lights every cell with
+     * `pads`: a 6x4 grid of 3x3 pads with a 1px gap. Stock offsets describe
+     * cell centers in coordinates starting at the bottom left. With offsets
+     * of 2, the first cell occupies x 1..3 and screen y 12..14.
+     * The native code lights every cell with
      * `pow(level, brightnessGamma)`; `brightnessFading` is the exponent of
      * an optional diagonal fade inside each pad and is `0` for this preset,
      * so the pads are flat squares.
@@ -460,7 +459,7 @@ class SpectrogramRenderer(
         val cell = style.padSize.coerceAtLeast(1)
         val pitch = style.padSpacing.coerceAtLeast(cell)
         val gamma = style.brightnessGamma
-        val offsetX = 2
+        val offsetX = 2 - (cell - 1) / 2
         for (col in 0 until cols) {
             val x0 = offsetX + col * pitch
             for (row in 0 until rows) {
@@ -469,11 +468,7 @@ class SpectrogramRenderer(
                 val level = levels[band].coerceIn(0f, 1f)
                 if (level <= 0f) continue
                 val lit = if (gamma == 1f) level else level.pow(gamma)
-                // row 0 sits on the bottom edge of the panel: the native
-                // code computes y = height - rowOffset - cell with
-                // rowOffset growing by `pitch` per row, so low bands stay at
-                // the bottom and the lowest row is y (height-cell)..height-1
-                val y0 = frame.height - cell - row * pitch
+                val y0 = frame.height - 1 - (2 + (cell - 1) / 2 + row * pitch)
                 for (i in 0 until cell) {
                     for (j in 0 until cell) {
                         val distance = kotlin.math.hypot(
@@ -530,6 +525,8 @@ class SpectrogramRenderer(
 
         /** Presets whose draw code lives in `libquasar_daemons.so`. */
         private val STOCK_KINDS = setOf(
+            SpectrogramStyle.Kind.BARS,
+            SpectrogramStyle.Kind.FLAME,
             SpectrogramStyle.Kind.PADS,
             SpectrogramStyle.Kind.WAVE,
             SpectrogramStyle.Kind.BRICKS,

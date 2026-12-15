@@ -267,7 +267,8 @@ int main(int argc, char **argv) {
         bool guard = exists && same(b.guard, b.guard_born);
         bool ready = fd >= 0 && entries(fd, &b, true) && guard && owner_matches(&b);
         if (fd >= 0) close(fd);
-        printf("%s guard=%d pid=%d owner=%d\n", ready ? "SUPPRESSED" : "RELEASED", guard, exists ? b.pid : 0, exists ? b.owner : 0);
+        printf("%s guard=%d pid=%d owner=%d watch=%d:%" PRIu64 "\n", ready ? "SUPPRESSED" : "RELEASED",
+               guard, exists ? b.pid : 0, exists ? b.owner : 0, exists ? b.guard : 0, exists ? b.guard_born : UINT64_C(0));
         return 0;
     }
     int owner = atoi(argv[3]);

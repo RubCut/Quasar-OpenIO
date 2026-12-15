@@ -1,19 +1,19 @@
 package quasar.rubcut.openio.service
 
-import android.content.Context
 import android.content.SharedPreferences
-import android.media.AudioManager
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import quasar.rubcut.openio.data.anim.AnimationStore
 import quasar.rubcut.openio.data.input.InputMapper
+import quasar.rubcut.openio.data.input.AliceLauncher
+import quasar.rubcut.openio.data.input.AliceTarget
+import quasar.rubcut.openio.data.audio.SystemVolume
 import quasar.rubcut.openio.domain.QuasarEngine
 import quasar.rubcut.openio.domain.model.InputEvent
 import quasar.rubcut.openio.domain.model.InputKey
 import quasar.rubcut.openio.domain.model.RingFrame
 import quasar.rubcut.openio.domain.render.VolumeTimeline
-import kotlin.math.roundToInt
 
 /**
  * Hardware-key actions: the rotary volume encoder on the station, the on-device
@@ -22,15 +22,14 @@ import kotlin.math.roundToInt
  * (`{"ALICE":"alice","REMOTE_PLAY_PAUSE":"play_pause", ...}`); a key missing
  * from the object uses its default.
  *
- * Volume actions change the system media volume ([AudioManager.setStreamVolume]
- * first, root `input keyevent 24/25` fallback) and reproduce the stock io
+ * Volume actions change the system media volume once through [SystemVolume] and reproduce the stock io
  * feedback: the exact position of `whole_volume.gif`, with pulse clips inside
  * one displayed level, plus a temporary arc on an enabled ring.
  */
 class InputActions(
-    private val context: Context,
     private val prefs: SharedPreferences,
     private val host: Host,
+    private val volume: SystemVolume,
 ) {
     interface Host {
         val engine: QuasarEngine
@@ -50,38 +49,28 @@ class InputActions(
 
     data class Binding(val key: InputKey, val title: String, val device: String, val action: String)
 
-    /** Timestamp of the last applied root volume keyevent (shell rate limit). */
-    private var lastVolumeApplyMs = 0L
-
-    /** Cached last applied volume percent (0..100) for the shell-only fallback. */
-    private var cachedVolumePercent = readVolumePercent()
-
-    /** Rotary feedback is local; remote and Android volume notifications are observed. */
-    @Volatile private var lastVolumeDevice = "system"
-    @Volatile private var lastVolumeInputMs = 0L
-
     /** Seeds the baseline without showing feedback, e.g. after acquiring display ownership. */
-    fun initializeVolume(percent: Int) {
-        cachedVolumePercent = percent.coerceIn(0, 100)
-        lastVolumeDevice = "system"
-        lastVolumeInputMs = 0L
+    fun initializeVolume() {
+        volume.noteSource("system")
+        volume.refresh()
     }
 
     fun noteVolumeSource(source: String) {
-        lastVolumeDevice = source
-        lastVolumeInputMs = System.currentTimeMillis()
+        volume.noteSource(source)
     }
 
-    fun onSystemVolumeChanged(percent: Int) {
-        if (percent !in 0..100) return
-        val previous = cachedVolumePercent
-        cachedVolumePercent = percent
-        val source = lastVolumeDevice.takeIf { System.currentTimeMillis() - lastVolumeInputMs <= VOLUME_SOURCE_MS } ?: "system"
+    fun onSystemVolumeChanged(change: SystemVolume.Change) {
+        val percent = change.percent
+        val previous = change.previousPercent
+        val source = change.source
+        showVolumeFeedback(source, percent - (previous ?: percent), percent, previous)
+    }
+
+    fun onVolumeEvent(change: SystemVolume.Change) {
         host.emitEvent("volume_changed") {
-            it.put("source", source)
-            it.put("volume", percent / 100.0)
+            it.put("source", if (change.source == "event2") "rotary" else change.source)
+            it.put("volume", change.percent / 100.0)
         }
-        if (previous != percent) showVolumeFeedback(source, percent - previous, percent, previous.takeIf { it >= 0 })
     }
 
     /** Physical switch state only: remote speaker mute must never reach this hook. */
@@ -110,32 +99,51 @@ class InputActions(
         }
     }
 
-    fun setBinding(key: InputKey, action: String) {
-        val stored = parseBindings(prefs.getString(KEY_BINDINGS, null)).toMutableMap()
-        val valid = action == ACTION_NONE || knownActions.containsKey(action) ||
-            action.startsWith("$ACTION_SCRIPT:") || action.startsWith("$ACTION_ANIM:")
-        if (!valid) return
-        val normalized = action.takeIf { it != defaultBinding(key) }
-        if (normalized == null) stored.remove(key) else stored[key] = normalized
-        prefs.edit().putString(KEY_BINDINGS, JSONObject(stored as Map<*, *>).toString()).apply()
+    @Synchronized
+    fun setBinding(key: InputKey, action: String): Boolean {
+        return saveBinding(key, action, null)
     }
 
+    @Synchronized
+    fun setAliceTarget(target: AliceTarget): Boolean = if (target.type == "none") {
+        saveBinding(InputKey.ALICE, ACTION_NONE, null)
+    } else saveBinding(InputKey.ALICE, ACTION_LAUNCH, target)
+
+    @Synchronized
+    fun aliceTarget(): AliceTarget? {
+        val binding = parseBindings(prefs.getString(KEY_BINDINGS, null))[InputKey.ALICE]
+        if (binding != ACTION_LAUNCH) return null
+        return runCatching { AliceLauncher.read(JSONObject(prefs.getString(KEY_ALICE_TARGET, "").orEmpty())) }.getOrNull()
+    }
+
+    private fun saveBinding(key: InputKey, action: String, target: AliceTarget?): Boolean {
+        val stored = parseBindings(prefs.getString(KEY_BINDINGS, null)).toMutableMap()
+        val valid = target != null || action == ACTION_NONE || knownActions.containsKey(action) ||
+            action.startsWith("$ACTION_SCRIPT:") || action.startsWith("$ACTION_ANIM:")
+        if (!valid) return false
+        val normalized = action.takeIf { it != defaultBinding(key) }
+        if (normalized == null) stored.remove(key) else stored[key] = normalized
+        val editor = prefs.edit()
+        if (stored.isEmpty()) editor.remove(KEY_BINDINGS)
+        else editor.putString(KEY_BINDINGS, JSONObject(stored.mapKeys { it.key.name }).toString())
+        if (key == InputKey.ALICE) {
+            if (target == null) editor.remove(KEY_ALICE_TARGET)
+            else editor.putString(KEY_ALICE_TARGET, AliceLauncher.json(target).toString())
+        }
+        return editor.commit()
+    }
+
+    @Synchronized
     fun resetBindings() {
-        prefs.edit().remove(KEY_BINDINGS).apply()
+        prefs.edit().remove(KEY_BINDINGS).remove(KEY_ALICE_TARGET).apply()
     }
 
     /** Dispatches one mapped input event to its bound action. */
     fun onKey(event: InputEvent) {
+        if (onVolumeKey(event)) return
         if (event.device == "event0" && event.type == InputMapper.EV_SW && event.code == 14 && event.value in 0..1) {
             onMicrophoneMuteChanged(event.value == 1)
             return
-        }
-        // OpenIO grabs the rotary device. The remote is still routed by the
-        // Android input framework; observing it must not inject a second key.
-        if (event.key == InputKey.VOLUME_UP || event.key == InputKey.VOLUME_DOWN) {
-            lastVolumeDevice = event.device
-            lastVolumeInputMs = System.currentTimeMillis()
-            if (event.device != "event2") return
         }
         val action = parseBindings(prefs.getString(KEY_BINDINGS, null))[event.key]
             ?: defaultBinding(event.key)
@@ -151,6 +159,18 @@ class InputActions(
         } catch (e: Exception) {
             Log.w(TAG, "action $action failed: ${e.message}")
         }
+    }
+
+    /** Fast ingress: no Binder reads, rendering, root commands or setup-worker queue. */
+    fun onVolumeKey(event: InputEvent): Boolean {
+        if (event.key != InputKey.VOLUME_UP && event.key != InputKey.VOLUME_DOWN) return false
+        volume.noteSource(event.device)
+        val action = parseBindings(prefs.getString(KEY_BINDINGS, null))[event.key] ?: defaultBinding(event.key)
+        val direction = volumeDirection(event, action, prefs.getBoolean(KEY_VOLUME_ENABLED, true)) ?: return false
+        if (direction != 0) {
+            changeVolume(event, direction)
+        }
+        return true
     }
 
     /** Feedback now expires on the engine's frame clock; retained for service compatibility. */
@@ -177,57 +197,11 @@ class InputActions(
 
     // ------------------------------------------------------------------ volume
 
-    private fun audioManager(): AudioManager? = context.getSystemService(AudioManager::class.java)
-
-    private fun readVolumePercent(): Int = runCatching {
-        val manager = audioManager() ?: return@runCatching -1
-        val max = manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-        if (max > 0) (manager.getStreamVolume(AudioManager.STREAM_MUSIC) * 100f / max).roundToInt() else -1
-    }.getOrDefault(-1)
-
     /** Levels added per detent click (1..5), user-configurable. */
     private fun volumeStep(): Int = prefs.getInt(KEY_VOLUME_STEP, 1).coerceIn(1, 5)
 
     private fun changeVolume(event: InputEvent, direction: Int) {
-        // The rotary reports EV_REL value = detents moved (1..5 on a fast
-        // spin); plain key presses report value = 1. Both scale by the
-        // configured step.
-        val detents = when (event.type) {
-            InputMapper.EV_REL -> event.value.coerceIn(-5, 5)
-            else -> direction
-        }
-        val delta = detents * volumeStep()
-        val now = System.currentTimeMillis()
-        val manager = audioManager()
-        var percent = -1
-        var previousPercent = cachedVolumePercent.takeIf { it >= 0 }
-        if (manager != null) {
-            runCatching {
-                val stream = AudioManager.STREAM_MUSIC
-                val max = manager.getStreamMaxVolume(stream)
-                val current = manager.getStreamVolume(stream)
-                if (max > 0) previousPercent = (current * 100f / max).roundToInt()
-                val next = (current + delta).coerceIn(0, max)
-                if (next != current) manager.setStreamVolume(stream, next, 0)
-                percent = if (max > 0) (manager.getStreamVolume(stream) * 100f / max).roundToInt() else -1
-            }.onFailure { Log.w(TAG, "setStreamVolume: ${it.message}") }
-        }
-        if (percent < 0) {
-            percent = (cachedVolumePercent.takeIf { it >= 0 } ?: 50) + delta * 5
-            percent = percent.coerceIn(0, 100)
-            if (host.rootAvailable && now - lastVolumeApplyMs >= 120) {
-                lastVolumeApplyMs = now
-                val code = if (delta > 0) 24 else 25
-                host.execSu("input keyevent $code")
-            }
-        }
-        cachedVolumePercent = percent
-        host.emitEvent("volume_changed") {
-            it.put("source", if (event.device == "event2") "rotary" else event.device)
-            it.put("delta", delta)
-            it.put("volume", percent / 100.0)
-        }
-        showVolumeFeedback(event.device, delta, percent, previousPercent)
+        volume.adjust(volumeDelta(event, direction, volumeStep()), event.device)
     }
 
     /** Exact stock volume position on screen; ring feedback respects the mode's switch. */
@@ -239,7 +213,7 @@ class InputActions(
         val plan = VolumeTimeline.plan(animation.frames.size, previousPercent, percent, device == "event2")
         val dir = if (delta >= 0) "up" else "down"
         val pulse = if (plan.kind == VolumeTimeline.Kind.PULSE) {
-            host.animations.load("rcu_volume/volume_pulse/$dir/${plan.level}.gif")
+            host.animations.volumePulse(dir, plan.level)
         } else null
         runCatching {
             val lit = ((percent * RingFrame.DEFAULT_SIZE + 50) / 100).coerceIn(0, RingFrame.DEFAULT_SIZE)
@@ -337,10 +311,24 @@ class InputActions(
     companion object {
         private const val TAG = "QuasarInputActions"
         private const val KEY_BINDINGS = "input_bindings"
+        private const val KEY_ALICE_TARGET = "alice_target"
+        private const val ACTION_LAUNCH = "launch"
         private const val KEY_VOLUME_ENABLED = "ring_volume_enabled"
         private const val KEY_VOLUME_ANIM = "ring_volume_anim"
         private const val KEY_VOLUME_STEP = "ring_volume_step"
-        private const val VOLUME_SOURCE_MS = 750L
+
+        internal fun volumeDelta(event: InputEvent, direction: Int, step: Int): Int {
+            val count = if (event.type == InputMapper.EV_REL) kotlin.math.abs(event.value.toLong()) else 1L
+            return (count * direction * step.coerceIn(1, 5)).coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
+        }
+
+        /** Null dispatches a non-volume remap normally; zero means observe only. */
+        internal fun volumeDirection(event: InputEvent, action: String, enabled: Boolean): Int? = when {
+            action != ACTION_VOLUME_UP && action != ACTION_VOLUME_DOWN -> null
+            event.device != "event2" || !enabled -> 0
+            action == ACTION_VOLUME_UP -> 1
+            else -> -1
+        }
 
         const val ACTION_NONE = "none"
         const val ACTION_VOLUME_UP = "volume_up"

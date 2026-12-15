@@ -15,6 +15,7 @@ class HardwareMicrophoneMute(private val device: Device, private val ownership: 
     private var owned = ownership.owned()
 
     /** Unknown hardware state is fail-closed. Release never unmutes a pressed switch. */
+    @Synchronized
     fun apply(hardwareMuted: Boolean?): MicrophonePassthrough.Result {
         return try {
             val current = device.muted()

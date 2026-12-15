@@ -1,0 +1,4 @@
+{
+    global: HMI; openio_mic_is_virtual_input;
+    local: *;
+};

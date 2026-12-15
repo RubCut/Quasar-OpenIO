@@ -1,8 +1,28 @@
 # Stock Binder with OpenIO LED ownership
 
-`com.yandex.io.sdk` must remain scheduled: stopping the entire process also stops
-its Binder threads, and a launcher request to the SDK can block application
-launches. `SdkState.stopped` must continue to report the actual process state.
+`com.yandex.io.sdk` normally remains scheduled while the native guard suppresses
+its LED writers. Explicit Stop/Start is available with either selected controller
+and in every rendering mode. Stop uses SIGKILL on verified SDK PIDs; a detached
+root watchdog checks for replacement processes every 100 ms. Start releases the
+watchdog under the same operation lock before starting
+`com.yandex.devices.io.service.common.YandexIoBindableService` with action
+`ru.yandex.quasar.io.sdk.START_QUASAR_DAEMONS`.
+
+The process action drains OpenIO display writes, waits for its AudioRecord to
+close, and releases the native memory guard before changing SDK lifetime. The
+HAL route remains installed. With OpenIO selected and Stop requested, a healthy
+process watchdog protects display ownership; with SDK started, ownership requires
+the native renderer guard. SDK Start waits up to ten seconds for renderer
+initialization before OpenIO resumes drawing. Failed handoff is reported through
+`controller_error`.
+
+No package disable or ActivityManager force-stop is used. The saved
+`sdk_stop_requested` preference is separate from the selected display controller.
+`sdk.stop_requested` and `sdk.stop_watchdog_running` report that request and its
+guard; `sdk.running`/`sdk.pids` report actual process observations. `sdk.frozen`
+retains its older meaning: a process in Linux STOP state. An absent SDK is not
+reported as frozen. The process action is `/api/sdk/process` with `action=stop`
+or `action=start`.
 
 The root executable `sdk_display_guard.c` suppresses the two hardware draw
 methods by replacing aligned, eight-byte vtable entries with the address of an
@@ -67,13 +87,27 @@ so a running guard's executable is never truncated.
 * `clearSdkDisplayLoss()` is only for an explicit API selection of
   controller=`openio`. Acquire and release never clear the marker.
 
-For service takeover, require `result.ok && state.suppressed && !state.stopped`.
+For takeover with SDK running, require
+`result.ok && state.suppressed && !state.stopped`. With Stop requested, require
+the verified stop watchdog instead of native renderer suppression.
 Replace legacy freeze maintenance with this ownership check. The old
 `freezeSdk`, `unfreezeSdk`, and shell-only `watchSdkOwner` methods remain for
 compatibility and must not be used in the new ownership path. In particular,
 do not start the old guard: it cannot restore vtable entries.
 
 ## Guard and SDK respawn
+
+The process watchdog is packaged as `root/standalone-controller.sh`; its root-only
+state directory is `/data/local/tmp/openio-sdk-watchdog`. Every SDK signal
+checks its exact command line and `/proc` start time. Release and replacement
+owner acquisition fence old watchers with owner/guard PID+start-time records
+under the operation lock, so an old watcher cannot signal after Start.
+
+On owner death, the watchdog stops the named OpenIO capture process, waits for
+the independent microphone controller to restore the route, clears its records
+and starts the stock service. This recovery remains subject to device validation;
+the host regressions cover signal identity, PID reuse, SDK revival and release
+fencing. The persisted Stop request is adopted by the next OpenIO service.
 
 The root-only `cache/sdk-display` directory contains the flock lock and a
 72-byte backup recording SDK/owner/guard PIDs, their `/proc` start times, the
@@ -98,6 +132,27 @@ The guard itself being SIGKILLed is outside the crash-recovery guarantee; a
 subsequent status check reports ownership lost and service must close its writer.
 
 ## Verified on the device
+
+On 2026-12-14 both process actions succeeded with OpenIO selected. Start
+released the stop watchdog and the running SDK acquired native display
+protection. During GeminiStation's early return and five-minute expiry tests
+the guarded SDK PID stayed stable within each run. OpenIO kept both writers
+closed until Gemini finished. See the [device measurements](display-intents.md).
+
+The process action reports SDK and display state. **Microphone input was
+silent after Start** even before a display lease. AudioFlinger showed the
+SDK's index16 track in standby with zero active clients. Repeated physical
+open attempts failed with `EBUSY`. Returning to Stop restored the physical
+producer and three independent Gemini mono recordings delivered nonzero PCM.
+See the [microphone investigation](microphone-921-investigation.md).
+
+The original Stop request and watchdog were restored. A replacement SDK PID
+can appear briefly before the watchdog removes it. Boot ID and audio service
+PIDs stayed unchanged. The process switches ran with playback stopped.
+Switching during Cast playback, the stock controller, owner death and the
+physical mute switch still need separate device tests.
+
+The following results describe the earlier native renderer guard:
 
 The reversible test used SDK PID 22482 with OpenIO 0.3.0:
 

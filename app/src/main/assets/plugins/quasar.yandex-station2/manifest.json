@@ -5,6 +5,14 @@
   "author": "Yandex / quasar.rubcut",
   "description": "Штатные шаблоны кольца, экранные анимации, часы и визуализатор Станции Макс. 39 активных шаблонов, 39 legacy Quark и 40 Nebula.",
   "items": [
+    {"id":"visualizer.pads","kind":"screen","slot":"visualizer","name":"Квадраты","group":"Штатные визуализаторы","builtin":"spectrogram:pads","description":"Сетка 6 × 4 из светящихся квадратов."},
+    {"id":"visualizer.bricksSmall","kind":"screen","slot":"visualizer","name":"Кирпичики","group":"Штатные визуализаторы","builtin":"spectrogram:bricksSmall","description":"Сегментированный эквалайзер снизу."},
+    {"id":"visualizer.barsBottom","kind":"screen","slot":"visualizer","name":"Столбики снизу","group":"Штатные визуализаторы","builtin":"spectrogram:barsBottom","description":"Тонкие столбики от нижнего края."},
+    {"id":"visualizer.barsCenter","kind":"screen","slot":"visualizer","name":"Столбики от центра","group":"Штатные визуализаторы","builtin":"spectrogram:barsCenter","description":"Столбики по обе стороны от центра."},
+    {"id":"visualizer.flame","kind":"screen","slot":"visualizer","name":"Залитая волна снизу","group":"Штатные визуализаторы","builtin":"spectrogram:flame","description":"Плавная залитая волна от нижнего края."},
+    {"id":"visualizer.waveCenter","kind":"screen","slot":"visualizer","name":"Залитая волна от центра","group":"Штатные визуализаторы","builtin":"spectrogram:waveCenter","description":"Плавная залитая волна вокруг центра."},
+    {"id":"visualizer.random","kind":"screen","slot":"visualizer","name":"Менять автоматически","group":"Штатные визуализаторы","builtin":"spectrogram:random","description":"Шесть штатных рисунков по очереди, без повторения текущего."},
+    {"id":"visualizer.vinyl","kind":"screen","slot":"visualizer","name":"Пластинка","group":"Визуализаторы OpenIO","builtin":"vinyl","description":"Крутится в темпе басовых ударов и подпрыгивает в камеру под бит. Первая секунда после старта — замер BPM, обычная скорость без толчков."},
     {
       "id": "clock.yandex",
       "kind": "screen",

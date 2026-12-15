@@ -162,6 +162,13 @@ class HttpServer(
     }
 
     private fun route(request: Request): Result {
+        // Browser requests that select or launch Android components must come from our panel.
+        if (request.path.startsWith("/api/alice/button")) {
+            val origin = request.headers["origin"]
+            if (origin != null && !origin.equals("http://${request.headers["host"]}", ignoreCase = true)) {
+                return Result.Full(403, body = errorJson("Откройте настройки в панели OpenIO"))
+            }
+        }
         if (request.method == "OPTIONS") {
             return Result.Full(204, extraHeaders = CORS)
         }
@@ -239,6 +246,11 @@ class HttpServer(
             path == "/api/mode" -> postMode(request)
             path == "/api/controller" && request.method == "GET" -> json(api.statusJson())
             path == "/api/controller" -> postController(request)
+            path == "/api/display/lease" && request.method == "POST" -> {
+                val body = runCatching { JSONObject(request.body.toString(StandardCharsets.UTF_8)) }.getOrNull()
+                val action = request.query["action"] ?: body?.optString("action", "") ?: ""
+                json(api.setDisplayLease(action))
+            }
             path == "/api/auto" && request.method == "GET" -> json(
                 (JSONObject(api.statusJson()).getJSONObject("auto").put("ok", true)).toString(),
             )
@@ -247,14 +259,22 @@ class HttpServer(
             path == "/api/render" -> postRender(request)
             path == "/api/autostart" -> postAutostart(request)
             path == "/api/freeze" || path == "/api/sdk" -> postFreeze(request)
+            path == "/api/sdk/process" -> postSdkProcess(request)
             path == "/api/tone" -> postTone(request)
             path == "/api/volume" -> postVolume(request)
+            path == "/api/bluetooth" && request.method == "GET" -> json(api.bluetoothJson())
+            path == "/api/bluetooth" && request.method == "POST" -> postBluetooth(request)
             path == "/api/icon" -> postIcon(request)
             path == "/api/general" && request.method == "GET" -> json(api.generalJson())
             path == "/api/general" -> postGeneral(request)
             path == "/api/media-anim" -> postMediaAnim(request)
             path == "/api/remap" && request.method == "GET" -> json(api.remapJson())
             path == "/api/remap" -> postRemap(request)
+            path == "/api/alice/button" && request.method == "GET" -> json(api.aliceButtonJson(request.query["choices"] == "1"))
+            path in setOf("/api/alice/button", "/api/alice/button/test") && request.method == "POST" -> {
+                if (request.body.size > 32_768) return Result.Full(400, body = errorJson("Слишком большой запрос"))
+                json(api.configureAliceButton(request.body.toString(StandardCharsets.UTF_8), path.endsWith("/test")))
+            }
             path == "/api/alice" -> postAlice(request)
             else -> Result.Full(404, body = errorJson("unknown endpoint $path"))
         }
@@ -343,6 +363,19 @@ class HttpServer(
         }
         val ok = api.drawRing(bytes)
         return json(JSONObject().put("ok", ok).put("command", "draw_ring").toString())
+    }
+
+    private fun postBluetooth(request: Request): Result {
+        val body = runCatching { JSONObject(request.body.toString(StandardCharsets.UTF_8)) }.getOrNull()
+        if (body?.length() == 1 && body.opt("action") == "pair") {
+            return json(api.setBluetooth(null, null, null, pair = true))
+        }
+        val fields = setOf("mode", "receiver_name", "sender_name")
+        if (body == null || body.length() == 0 || body.keys().asSequence().any { it !in fields || body.opt(it) !is String }) {
+            return Result.Full(400, body = errorJson("Укажите режим или имя Bluetooth"))
+        }
+        return json(api.setBluetooth(body.opt("mode") as? String, body.opt("receiver_name") as? String,
+            body.opt("sender_name") as? String))
     }
 
     private fun postMode(request: Request): Result {
@@ -824,6 +857,29 @@ class HttpServer(
         )
     }
 
+    private fun postSdkProcess(request: Request): Result {
+        val body = bodyJson(request)
+        val action = request.query["action"] ?: body?.optString("action")?.lowercase()
+            ?: return Result.Full(400, body = errorJson("action must be start or stop"))
+        val running = when (action) {
+            "start" -> true
+            "stop" -> false
+            else -> return Result.Full(400, body = errorJson("action must be start or stop"))
+        }
+        val ok = api.setSdkProcessRunning(running)
+        if (!ok) {
+            val sdk = runCatching { JSONObject(api.statusJson()).optJSONObject("sdk") }.getOrNull() ?: JSONObject()
+            val error = if (!running && sdk.optBoolean("running")) {
+                "io.sdk остаётся запущен или был перезапущен системой"
+            } else {
+                "Не удалось выполнить действие с io.sdk"
+            }
+            return Result.Full(503, body = errorJson(error))
+        }
+        val sdk = runCatching { JSONObject(api.statusJson()).optJSONObject("sdk") }.getOrNull() ?: JSONObject()
+        return json(JSONObject().put("ok", true).put("action", action).put("sdk", sdk).toString())
+    }
+
     private fun stateIsOpenIo(): Boolean = runCatching {
         JSONObject(api.statusJson()).optString("controller") == "openio"
     }.getOrDefault(false)
@@ -885,7 +941,12 @@ class HttpServer(
             }
             touched = true
         }
-        optBoolField(request, body, "master")?.let { api.setMaster(it); touched = true }
+        optBoolField(request, body, "master")?.let {
+            if (!api.setMaster(it)) {
+                return Result.Full(503, body = errorJson("Не удалось завершить переключение микрофона"))
+            }
+            touched = true
+        }
         optBoolField(request, body, "screen")?.let { api.setScreen(it); touched = true }
         optBoolField(request, body, "mic_share")?.let { api.setMicShare(it); touched = true }
         val ringVolumeEnabled = optBoolField(request, body, "ring_volume_enabled")

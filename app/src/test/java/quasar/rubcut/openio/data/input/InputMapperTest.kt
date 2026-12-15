@@ -6,6 +6,14 @@ import org.junit.Test
 import quasar.rubcut.openio.domain.model.InputKey
 
 class InputMapperTest {
+    @Test fun onlyPhysicalAliceDownTriggersAButtonAction() {
+        assertEquals(InputKey.ALICE, InputMapper.map("event0", 1, 582, 1))
+        assertNull(InputMapper.map("event0", 1, 582, 2))
+        assertNull(InputMapper.map("event0", 1, 582, 0))
+        assertNull(InputMapper.map("event4", 1, 217, 1))
+        assertEquals(InputKey.MUTE, InputMapper.map("event0", 5, 14, 1))
+    }
+
     @Test fun rotaryPressAndHoldChangeVolumeButReleaseDoesNot() {
         for (value in 1..2) {
             assertEquals(InputKey.VOLUME_UP, InputMapper.map("event2", 1, 104, value))

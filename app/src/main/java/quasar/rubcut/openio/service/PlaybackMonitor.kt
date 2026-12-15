@@ -5,7 +5,11 @@ import android.media.AudioManager
 import android.media.AudioPlaybackConfiguration
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
+import quasar.rubcut.openio.data.root.RootShell
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /** Coarse media playback state derived from the audio playback configurations. */
 enum class MediaState { PLAYING, PAUSED, STOPPED }
@@ -22,8 +26,30 @@ enum class MediaState { PLAYING, PAUSED, STOPPED }
  * Output is used only for the auto mode and the media-event animations; the
  * service never stops or pauses another app.
  */
-class PlaybackMonitor(private val context: Context) {
+class PlaybackMonitor(private val context: Context, private val receivingBluetooth: () -> Boolean = { false }) {
     private val audio: AudioManager? = context.getSystemService(AudioManager::class.java)
+    // Notification-listener access did not persist on this firmware. Subscribe
+    // through a read-only root helper; use dump sampling only as a fallback.
+    private val sessionWorker = Executors.newSingleThreadScheduledExecutor { task ->
+        Thread(task, "openio-media-state").apply { isDaemon = true }
+    }
+    private val sessionShell = RootShell(1_500L)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private data class SessionSample(val snapshot: MediaSessionSnapshot, val atMs: Long)
+    @Volatile private var sessionSample: SessionSample? = null
+    private val sessionObserver = MediaSessionObserver(context) { snapshot, atMs ->
+        sessionSample = SessionSample(snapshot, atMs)
+        mainHandler.post { if (registered) audio?.let { update(it.activePlaybackConfigurations) } }
+    }
+
+    val sessionObserverActive: Boolean get() = sessionObserver.active
+
+    val stateSource: String
+        get() = when {
+            receivingBluetooth() -> "bluetooth-sink"
+            freshSessionSample()?.snapshot?.states?.isNotEmpty() == true -> "media-session"
+            else -> "audio-output"
+        }
 
     @Volatile
     var playing: Boolean = false
@@ -61,11 +87,23 @@ class PlaybackMonitor(private val context: Context) {
     }
 
     fun start(): Boolean {
+        if (registered) return true
         val manager = audio ?: return false
         return runCatching {
             update(manager.activePlaybackConfigurations)
             manager.registerAudioPlaybackCallback(callback, Handler(Looper.getMainLooper()))
             registered = true
+            sessionWorker.scheduleWithFixedDelay({
+                runCatching {
+                    sessionObserver.tick()
+                    if (sessionObserver.active) return@runCatching
+                    val result = sessionShell.run("dumpsys media_session")
+                    if (result.ok && !sessionObserver.active) MediaSessionSnapshot.parse(result.output)?.let {
+                        sessionSample = SessionSample(it, SystemClock.elapsedRealtime())
+                        mainHandler.post { if (registered) update(manager.activePlaybackConfigurations) }
+                    }
+                }.onFailure { Log.w(TAG, "cannot read media sessions", it) }
+            }, 0, 500, TimeUnit.MILLISECONDS)
             true
         }.onFailure { Log.w(TAG, "cannot register playback callback: ${it.message}") }
             .getOrDefault(false)
@@ -75,35 +113,40 @@ class PlaybackMonitor(private val context: Context) {
         val manager = audio ?: return
         runCatching { manager.unregisterAudioPlaybackCallback(callback) }
         registered = false
+        sessionObserver.close()
+        sessionWorker.shutdownNow()
+        sessionSample = null
     }
 
     /** Cheap, thread-safe probe used by the auto-mode scheduler. */
     fun isMusicPlaying(): Boolean {
-        val musicActive = runCatching { audio?.isMusicActive == true }.getOrDefault(false)
-        return musicActive || playing
+        return currentState() == MediaState.PLAYING
     }
 
     /**
-     * Fresh state probe: active configs that are started mean PLAYING, configs
-     * that exist but are silent mean PAUSED (the player object stays registered
-     * on this firmware), and no configs at all mean STOPPED. Reflection into
-     * `getPlayerState()` is blocked on this firmware, so [isMusicActive] is the
-     * tie-breaker between PAUSED and PLAYING.
+     * Media sessions distinguish pause from an AudioTrack retained by WebView.
+     * Without an accessible session, started outputs/isMusicActive provide the
+     * fallback; merely registered players never count as playback.
      */
     fun currentState(): MediaState {
         val manager = audio ?: return MediaState.STOPPED
         val configs = runCatching { manager.activePlaybackConfigurations }.getOrDefault(emptyList())
         val musicActive = runCatching { manager.isMusicActive }.getOrDefault(false)
-        return when {
-            musicActive -> MediaState.PLAYING
-            configs.isNotEmpty() -> MediaState.PAUSED
-            else -> MediaState.STOPPED
-        }
+        return PlaybackState.resolve(musicActive, configs.any(::isStarted), configs.isNotEmpty(), sessionStates())
     }
+
+    private fun freshSessionSample(): SessionSample? = sessionSample?.takeIf {
+        SystemClock.elapsedRealtime() - it.atMs <= 2_500L
+    }
+
+    // Computers can send A2DP without publishing a playing AVRCP media session.
+    private fun sessionStates(): List<MediaState> = if (receivingBluetooth()) listOf(MediaState.PLAYING)
+        else freshSessionSample()?.snapshot?.states.orEmpty()
 
     private fun update(configs: List<AudioPlaybackConfiguration>) {
         val started = configs.filter { isStarted(it) }
         val packages = LinkedHashSet<String>()
+        packages.addAll(freshSessionSample()?.snapshot?.playingPackages.orEmpty())
         for (config in started) {
             val uid = clientUid(config)
             if (uid <= 0) continue
@@ -122,17 +165,13 @@ class PlaybackMonitor(private val context: Context) {
         }
         val was = playing
         val wasState = state
-        playing = started.isNotEmpty()
         activePackages = packages.toList().sorted()
         presentPackages = present.toList().sorted()
-        state = when {
-            playing -> MediaState.PLAYING
-            // Reflection is blocked on this firmware: isMusicActive() is the
-            // only reliable "actually playing" signal, so consult it here too.
-            runCatching { audio?.isMusicActive == true }.getOrDefault(false) -> MediaState.PLAYING
-            configs.isNotEmpty() -> MediaState.PAUSED
-            else -> MediaState.STOPPED
-        }
+        state = PlaybackState.resolve(
+            runCatching { audio?.isMusicActive == true }.getOrDefault(false),
+            started.isNotEmpty(), configs.isNotEmpty(), sessionStates(),
+        )
+        playing = state == MediaState.PLAYING
         if (was != playing) listener?.invoke(playing)
         if (wasState != state) stateListener?.invoke(state)
     }

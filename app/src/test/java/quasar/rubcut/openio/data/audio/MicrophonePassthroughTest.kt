@@ -2,6 +2,9 @@ package quasar.rubcut.openio.data.audio
 
 import org.junit.Assert.*
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.Executors
 
 class MicrophonePassthroughTest {
     private class Prefs(var wanted: Boolean = false, var writable: Boolean = true) : MicrophonePassthrough.Preferences {
@@ -23,8 +26,10 @@ class MicrophonePassthroughTest {
         var system: Boolean? = false
         val hardwareMutes = mutableListOf<Boolean?>()
         var hardwareMuteHandler: ((Boolean?) -> MicrophonePassthrough.Result)? = null
+        var setMutedHandler: ((Boolean) -> MicrophonePassthrough.Result)? = null
         override fun running() = alive
         override fun systemMuted() = system
+        override fun mirrorHardwareMute(muted: Boolean?) = hardwareMute(muted)
         override fun hardwareMute(muted: Boolean?): MicrophonePassthrough.Result {
             hardwareMutes.add(muted)
             return hardwareMuteHandler?.invoke(muted) ?: MicrophonePassthrough.Result(canMute, "mute failed")
@@ -36,6 +41,7 @@ class MicrophonePassthroughTest {
             return MicrophonePassthrough.Result(canStart, "input busy")
         }
         override fun setMuted(muted: Boolean): MicrophonePassthrough.Result {
+            setMutedHandler?.let { return it(muted) }
             mute = muted
             return MicrophonePassthrough.Result(alive && canUpdateGate, "gate failed")
         }
@@ -74,6 +80,45 @@ class MicrophonePassthroughTest {
         assertTrue(second.status().enabled)
         assertTrue(second.status().active)
         assertEquals(1, backend.starts)
+    }
+
+    @Test fun hardwareGateDoesNotWaitForBlockedRouteAndStockPreservesOtherOwnersMute() {
+        val backend = bridgeWithHardwareMute(MuteOwnership())
+        val controller = MicrophonePassthrough(Prefs(true), backend)
+        assertTrue(controller.apply(true, false))
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        backend.setMutedHandler = { entered.countDown(); release.await(); MicrophonePassthrough.Result(true) }
+        val executor = Executors.newFixedThreadPool(2)
+        try {
+            val route = executor.submit<Boolean> { controller.apply(true, false) }
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            assertTrue(executor.submit<Boolean> { controller.mirrorHardwareMute(true, true).ok }.get(2, TimeUnit.SECONDS))
+            assertEquals(true, backend.system)
+            assertTrue(controller.mirrorHardwareMute(false, true).ok)
+            assertEquals(true, backend.system)
+            assertTrue(controller.mirrorHardwareMute(false, false).ok)
+            assertEquals(false, backend.system)
+            release.countDown()
+            assertTrue(route.get(2, TimeUnit.SECONDS))
+        } finally { release.countDown(); executor.shutdownNow() }
+    }
+
+    @Test fun watchdogLossImmediatelyClosesReportedRouteWithoutReapplying() {
+        val prefs = Prefs(true)
+        val backend = Bridge()
+        val controller = MicrophonePassthrough(prefs, backend)
+        assertTrue(controller.apply(true, false))
+        backend.alive = false
+        val lost = controller.status()
+        assertFalse(lost.active)
+        assertTrue(lost.enabled)
+        assertEquals("error", lost.state)
+        assertNotNull(lost.error)
+        assertEquals(1, backend.starts)
+        assertTrue(controller.setEnabled(false, true, false))
+        assertEquals("disabled", controller.status().state)
+        assertNull(controller.status().error)
     }
 
     @Test fun selectingStockReleasesRouteAndPreservesPreference() {

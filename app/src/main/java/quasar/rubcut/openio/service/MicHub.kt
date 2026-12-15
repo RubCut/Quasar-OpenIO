@@ -52,6 +52,11 @@ class MicHub(historySamples: Int = 16_000 * 30) {
 
     fun size(): Int = ring.size()
 
+    fun clear() {
+        ring.clear()
+        queue.clear()
+    }
+
     fun subscribe(listener: (ShortArray) -> Unit): AutoCloseable {
         listeners.add(listener)
         return AutoCloseable { listeners.remove(listener) }

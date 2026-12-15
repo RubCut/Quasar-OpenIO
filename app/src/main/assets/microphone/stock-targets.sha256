@@ -1,0 +1,5 @@
+0fa9e61d9d30b6179aaea103a0963d5574dbe138371dfc0c082cf6ca10d23c23  /system/bin/audioserver
+3eaba179c6155874e30f304d44529997033989df4757b1ff66b36b4e2cd85d45  /system/lib/vndk-28/libtinyalsav2.so
+c58aacb0f9aba2cf36eb8e33008a080c95bc3e0cb67a5748a3cb61f8ea321031  /vendor/etc/audio_policy_configuration.xml
+d874950ff7b626d3c0785c19a458e15727f2797df2110ffce09836d66a024b48  /vendor/lib/hw/audio.primary.amlogic.so
+f9b71b6ff3ef47a75a659ccedda0c215be821846779cf7052220e2e29c9cd2e3  /vendor/lib/soundfx/libyandexvqe.so

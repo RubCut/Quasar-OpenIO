@@ -16,6 +16,8 @@ class MicrophonePassthrough(
     }
 
     interface Backend {
+        /** Only the Android gate and its ownership journal; no route/root work. */
+        fun mirrorHardwareMute(muted: Boolean?): Result
         /** Update the hardware gate; unmute must only clear mute owned by this backend. */
         fun hardwareMute(muted: Boolean?): Result
         /** Must fail without killing io or taking an already active physical input. */
@@ -44,7 +46,16 @@ class MicrophonePassthrough(
         Status(enabled = it, state = if (it) "pending" else "disabled")
     }
 
-    fun status(): Status = current
+    fun status(): Status {
+        val observed = current
+        return if (observed.active && !backend.running()) {
+            observed.copy(active = false, state = "error", error = observed.error ?: "Системный вход микрофона потерян")
+        } else observed
+    }
+
+    /** Independent of route reconciliation, which can be waiting for root. */
+    fun mirrorHardwareMute(openIoActive: Boolean, hardwareMuted: Boolean?): Result =
+        if (openIoActive || hardwareMuted == false) backend.mirrorHardwareMute(hardwareMuted) else Result(true)
 
     @Synchronized
     fun setEnabled(enabled: Boolean, openIoActive: Boolean, hardwareMuted: Boolean?): Boolean {

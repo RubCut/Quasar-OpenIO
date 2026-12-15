@@ -111,6 +111,8 @@ class RootManager(
 
     fun isRoot(): Boolean = shell.isRoot()
 
+    fun checkRoot(): RootShell.Result = shell.checkRoot()
+
     /** Runs one privileged command; used by the plugin shell API. */
     fun runShell(command: String, timeoutMs: Long = 20_000L): RootShell.Result =
         shell.run(command, timeoutMs)
@@ -221,6 +223,103 @@ class RootManager(
         return ActionResult(result.ok, result.output.ifBlank { "exit=${result.exitCode}" }, pids)
     }
 
+    /** Stop only the SDK process with kernel signals; callers must hand display ownership to stock io. */
+    fun stopSdk(): ActionResult {
+        val before = shell.sdkPids()
+        if (before.isEmpty()) return ActionResult(true, "io.sdk is already stopped", emptyList())
+
+        val pids = before.joinToString(" ")
+        val command = """
+            targets='${pids}'
+            sdk_identity() {
+              pid=${'$'}1
+              started=${'$'}2
+              [ -r "/proc/${'$'}pid/cmdline" ] || return 1
+              name=${'$'}(tr '\000' '\n' < "/proc/${'$'}pid/cmdline" 2>/dev/null | head -n 1)
+              [ "${'$'}name" = 'com.yandex.io.sdk' ] || return 1
+              actual=${'$'}(awk '{print ${'$'}22}' "/proc/${'$'}pid/stat" 2>/dev/null)
+              [ "${'$'}actual" = "${'$'}started" ]
+            }
+            identities=''
+            for pid in ${'$'}targets; do
+              started=${'$'}(awk '{print ${'$'}22}' "/proc/${'$'}pid/stat" 2>/dev/null)
+              case "${'$'}started" in ''|*[!0-9]*) echo "cannot verify SDK pid ${'$'}pid"; exit 4;; esac
+              sdk_identity "${'$'}pid" "${'$'}started" || { echo "SDK pid identity changed: ${'$'}pid"; exit 4; }
+              identities="${'$'}identities ${'$'}pid:${'$'}started"
+            done
+            for target in ${'$'}identities; do
+              pid=${'$'}{target%%:*}
+              started=${'$'}{target#*:}
+              if sdk_identity "${'$'}pid" "${'$'}started"; then kill -TERM "${'$'}pid" || exit 5; fi
+            done
+            attempt=0
+            while [ ${'$'}attempt -lt 10 ]; do
+              alive=''
+              for target in ${'$'}identities; do
+                pid=${'$'}{target%%:*}
+                started=${'$'}{target#*:}
+                sdk_identity "${'$'}pid" "${'$'}started" && alive="${'$'}alive ${'$'}pid"
+              done
+              [ -z "${'$'}alive" ] && break
+              attempt=${'$'}((attempt + 1))
+              sleep 0.1
+            done
+            for target in ${'$'}identities; do
+              pid=${'$'}{target%%:*}
+              started=${'$'}{target#*:}
+              if sdk_identity "${'$'}pid" "${'$'}started"; then kill -KILL "${'$'}pid" || exit 6; fi
+            done
+            attempt=0
+            while [ ${'$'}attempt -lt 30 ]; do
+              alive=''
+              for target in ${'$'}identities; do
+                pid=${'$'}{target%%:*}
+                started=${'$'}{target#*:}
+                sdk_identity "${'$'}pid" "${'$'}started" && alive="${'$'}alive ${'$'}pid"
+              done
+              [ -z "${'$'}alive" ] && { echo 'TERMINATED_BY_KERNEL_SIGNAL'; exit 0; }
+              attempt=${'$'}((attempt + 1))
+              sleep 0.1
+            done
+            echo "SDK_PROCESS_STILL_ALIVE${'$'}alive"
+            exit 1
+        """.trimIndent()
+        val result = shell.run(command, 10_000L)
+        val after = shell.sdkPids()
+        val ok = result.ok && after.isEmpty()
+        val message = when {
+            result.output.isNotBlank() -> result.output
+            ok -> "TERMINATED_BY_KERNEL_SIGNAL"
+            after.isNotEmpty() -> "io.sdk remains running or was restarted: ${after.joinToString(" ")}"
+            else -> "io.sdk could not be stopped (exit=${result.exitCode})"
+        }
+        return ActionResult(ok, message, after)
+    }
+
+    /** Start the SDK's documented daemon service after a user-requested process stop. */
+    fun startSdk(): ActionResult {
+        val before = shell.sdkPids()
+        if (before.isNotEmpty()) return ActionResult(true, "io.sdk is already running", before)
+
+        val command = """
+            cmd activity start-foreground-service --user 0 \
+              -n com.yandex.io.sdk/com.yandex.devices.io.service.common.YandexIoBindableService \
+              -a ru.yandex.quasar.io.sdk.START_QUASAR_DAEMONS || exit 1
+            attempt=0
+            while [ "${'$'}attempt" -lt 40 ]; do
+              pids=${'$'}(pidof com.yandex.io.sdk 2>/dev/null)
+              if [ -n "${'$'}pids" ]; then echo "STARTED ${'$'}pids"; exit 0; fi
+              attempt=${'$'}((attempt + 1)); sleep 0.25
+            done
+            echo SDK_START_TIMEOUT
+            exit 1
+        """.trimIndent()
+        val result = shell.run(command, 15_000L)
+        val pids = shell.sdkPids()
+        val ok = result.ok && pids.isNotEmpty()
+        return ActionResult(ok, result.output.ifBlank { if (ok) "STARTED ${pids.joinToString(" ")}" else "io.sdk did not start" }, pids)
+    }
+
     /**
      * Takes the microphone away from io.sdk so other system apps can open
      * AudioRecord. The app-op denial alone is not enough: the already open
@@ -251,6 +350,19 @@ class RootManager(
         return ActionResult(ok, result.output.ifBlank { "exit=${result.exitCode}" }, shell.sdkPids())
     }
 
+    // Bluetooth reconnect creates a fresh evdev node with default permissions.
+    // Only restore read access when the expected remote is back in this slot.
+    fun refreshRemoteAccess() {
+        val node = File("/dev/input/event4")
+        if (node.exists() && !node.canRead()) shell.run(REMOTE_ACCESS, 3_000L)
+    }
+
+    private val REMOTE_ACCESS = """
+        case "${'$'}(cat /sys/class/input/event4/device/name 2>/dev/null)" in
+            'Yandex Remote'*) chmod o+r /dev/input/event4 || true;;
+        esac
+    """.trimIndent()
+
     /** Grants RECORD_AUDIO and opens the framebuffer/input nodes for the app UID. */
     fun prepareRuntime(packageName: String): ActionResult {
         val command = """
@@ -259,12 +371,16 @@ class RootManager(
             # output mix inside AudioFlinger, so no microphone is involved.
             pm grant $packageName android.permission.RECORD_AUDIO >/dev/null 2>&1 || true
             pm grant com.yandex.io.sdk android.permission.RECORD_AUDIO >/dev/null 2>&1 || true
-            chmod 0666 /dev/graphics/fb4 /dev/graphics/fb5 /dev/input/event0 /dev/input/event2 /dev/input/event4 2>&1
+            chmod 0666 /dev/graphics/fb4 /dev/graphics/fb5 /dev/input/event2 2>&1 || exit 1
+            # NativeInput tolerates an absent remote or mute switch. Unknown
+            # switch state keeps microphone delivery closed independently.
+            if [ -e /dev/input/event0 ]; then chmod 0666 /dev/input/event0 || true; fi
+            $REMOTE_ACCESS
             APP_UID=${'$'}(stat -c %u /data/data/$packageName 2>/dev/null)
             if [ -n "${'$'}APP_UID" ] && [ "${'$'}APP_UID" != "0" ]; then
-                mkdir -p /data/local/tmp/quasar-openio
-                chown "${'$'}APP_UID:${'$'}APP_UID" /data/local/tmp/quasar-openio
-                chmod 0755 /data/local/tmp/quasar-openio
+                mkdir -p /data/local/tmp/quasar-openio || exit 1
+                chown "${'$'}APP_UID:${'$'}APP_UID" /data/local/tmp/quasar-openio || exit 1
+                chmod 0755 /data/local/tmp/quasar-openio || exit 1
             fi
             echo RUNTIME_OK
         """.trimIndent()

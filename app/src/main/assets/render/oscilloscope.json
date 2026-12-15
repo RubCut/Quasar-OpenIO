@@ -6,7 +6,7 @@
     "height": 16,
     "pixel_format": "rgb888"
   },
-  "algorithm": "single thin white waveform line on a pure black background; the newest 512 mono samples are low-passed into one point per column and connected with vertical segments; a rising zero-crossing trigger keeps the curve steady; no grid and no centre line; automatic gain plus sensitivity scale the curve",
+  "algorithm": "Furnace-style main output scope: free-running 20 ms window, windowed-sinc resampling to 25 columns, fixed vertical sensitivity without automatic gain, connected one-pixel white trace on black; silence shows a flat centre line with optional fade",
   "colors": {
     "background": "#000000",
     "wave": "#FFFFFF"
@@ -19,7 +19,8 @@
     "max_sensitivity": 8.0
   },
   "window": {
-    "samples": 512
+    "samples": 320,
+    "milliseconds": 20
   },
   "capture": {
     "sample_rate": 16000,

@@ -1,15 +1,19 @@
 #include <jni.h>
 #include <android/log.h>
 #include <dlfcn.h>
+#include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <link.h>
 #include <linux/fb.h>
 #include <linux/input.h>
 #include <poll.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -44,10 +48,17 @@ struct FramebufferDevice {
     bool ok = false;
     bool commitWarned = false;
 
-    bool openDevice(const char* path) {
+    bool openDevice(const char* path, bool lockPair = false) {
         fd = ::open(path, O_RDWR | O_CLOEXEC);
         if (fd < 0) {
             LOGE("open %s failed: %s", path, strerror(errno));
+            return false;
+        }
+        // Gemini's native helper holds this same lock through its final pan
+        // and both closes. Never map or unblank either output while it drains.
+        if (lockPair && flock(fd, LOCK_EX | LOCK_NB)) {
+            LOGW("display pair unavailable: %s", strerror(errno));
+            closeDevice();
             return false;
         }
         if (ioctl(fd, FBIOGET_FSCREENINFO, &fix) < 0) {
@@ -138,18 +149,57 @@ struct FramebufferDevice {
 };
 
 struct DisplayState {
+    struct Metrics {
+        std::atomic<uint64_t> published{0};
+        std::atomic<uint64_t> duplicates{0};
+        std::atomic<uint64_t> coalesced{0};
+        std::atomic<uint64_t> commits{0};
+        std::atomic<uint64_t> failures{0};
+        std::atomic<uint64_t> commitUs{0};
+        std::atomic<uint64_t> maxCommitUs{0};
+        std::atomic<uint64_t> slowCommits{0};
+
+        bool commit(FramebufferDevice& fb) {
+            const auto start = std::chrono::steady_clock::now();
+            const bool ok = fb.commit();
+            const auto us = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now() - start).count());
+            (ok ? commits : failures).fetch_add(1, std::memory_order_relaxed);
+            commitUs.fetch_add(us, std::memory_order_relaxed);
+            if (us > maxCommitUs.load(std::memory_order_relaxed)) maxCommitUs.store(us, std::memory_order_relaxed);
+            if (us > 20'000) slowCommits.fetch_add(1, std::memory_order_relaxed);
+            return ok;
+        }
+
+        std::string json() const {
+            char out[512];
+            snprintf(out, sizeof(out),
+                "{\"published\":%llu,\"duplicates\":%llu,\"coalesced\":%llu,\"commits\":%llu,"
+                "\"failures\":%llu,\"commit_us\":%llu,\"max_commit_us\":%llu,\"slow_commits\":%llu}",
+                static_cast<unsigned long long>(published.load()), static_cast<unsigned long long>(duplicates.load()),
+                static_cast<unsigned long long>(coalesced.load()), static_cast<unsigned long long>(commits.load()),
+                static_cast<unsigned long long>(failures.load()), static_cast<unsigned long long>(commitUs.load()),
+                static_cast<unsigned long long>(maxCommitUs.load()), static_cast<unsigned long long>(slowCommits.load()));
+            return out;
+        }
+    } screenMetrics, ringMetrics;
     std::mutex mutex;
     std::condition_variable cv;
     std::thread thread;
     std::atomic<bool> running{false};
     bool screenDirty = false;
     bool ringDirty = false;
+    bool haveScreen = false;
+    bool haveRing = false;
     std::vector<uint32_t> screen = std::vector<uint32_t>(kScreenWidth * kScreenHeight, 0);
     std::vector<uint32_t> ring = std::vector<uint32_t>(kRingSize, 0);
     FramebufferDevice screenFb;
     FramebufferDevice ringFb;
 
     void renderLoop() {
+        pthread_setname_np(pthread_self(), "openio-display");
+        bool firstScreen = true;
+        setpriority(PRIO_PROCESS, 0, -4);
         std::vector<uint32_t> screenCopy(kScreenWidth * kScreenHeight, 0);
         std::vector<uint32_t> ringCopy(kRingSize, 0);
         while (running.load(std::memory_order_acquire)) {
@@ -174,23 +224,32 @@ struct DisplayState {
             }
             if (haveScreen) {
                 screenFb.draw(screenCopy, kScreenWidth, kScreenHeight);
-                screenFb.commit();
+                if (!screenMetrics.commit(screenFb)) {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    this->haveScreen = false;
+                } else if (firstScreen) {
+                    firstScreen = false;
+                    LOGI("first screen committed");
+                }
             }
             if (haveRing) {
                 ringFb.draw(ringCopy, kRingSize, 1);
-                ringFb.commit();
+                if (!ringMetrics.commit(ringFb)) {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    this->haveRing = false;
+                }
             }
         }
     }
 
     bool start() {
         if (running.load(std::memory_order_acquire)) return true;
-        bool screenOk = screenFb.openDevice("/dev/graphics/fb4");
-        bool ringOk = ringFb.openDevice("/dev/graphics/fb5");
+        bool screenOk = screenFb.openDevice("/dev/graphics/fb4", true);
+        bool ringOk = screenOk && ringFb.openDevice("/dev/graphics/fb5");
         if (!screenOk || !ringOk) {
             LOGE("both screen and ring framebuffers are required");
-            screenFb.closeDevice();
             ringFb.closeDevice();
+            screenFb.closeDevice();
             return false;
         }
         running.store(true, std::memory_order_release);
@@ -198,7 +257,7 @@ struct DisplayState {
         return true;
     }
 
-    void stop() {
+    void stop(bool blank = false, bool keepScreen = false) {
         bool wasRunning = running.exchange(false, std::memory_order_acq_rel);
         cv.notify_all();
         if (thread.joinable()) thread.join();
@@ -206,9 +265,23 @@ struct DisplayState {
             std::lock_guard<std::mutex> lock(mutex);
             screenDirty = false;
             ringDirty = false;
+            haveScreen = false;
+            haveRing = false;
         }
-        screenFb.closeDevice();
+        // A client with a replacement frame may retain the front panel image.
+        // Always clear the ring, which may be disabled by the next owner.
+        if (blank) {
+            if (!keepScreen && screenFb.ok) {
+                screenFb.draw(std::vector<uint32_t>(kScreenWidth * kScreenHeight, 0), kScreenWidth, kScreenHeight);
+                screenMetrics.commit(screenFb);
+            }
+            if (ringFb.ok) {
+                ringFb.draw(std::vector<uint32_t>(kRingSize, 0), kRingSize, 1);
+                ringMetrics.commit(ringFb);
+            }
+        }
         ringFb.closeDevice();
+        screenFb.closeDevice();
         if (wasRunning) LOGI("display stopped");
     }
 };
@@ -248,7 +321,21 @@ void inputLoop() {
         attached = true;
     }
 
+    auto retryRemote = std::chrono::steady_clock::now();
     while (g_input.running.load(std::memory_order_acquire)) {
+        // A disconnected Bluetooth remote leaves an evdev fd permanently
+        // readable with POLLHUP. Retire it and retry without spinning.
+        const auto now = std::chrono::steady_clock::now();
+        if (pollFds[2].fd < 0 && now >= retryRemote) {
+            retryRemote = now + std::chrono::seconds(2);
+            int fd = ::open("/dev/input/event4", O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+            if (fd >= 0) {
+                char name[128]{};
+                if (ioctl(fd, EVIOCGNAME(sizeof(name)), name) > 0 && !strncmp(name, "Yandex Remote", 13)) {
+                    g_input.fds[2] = pollFds[2].fd = fd;
+                } else ::close(fd);
+            }
+        }
         int result = ::poll(pollFds, 3, 500);
         if (result < 0) {
             if (errno == EINTR) continue;
@@ -257,10 +344,21 @@ void inputLoop() {
         }
         if (result == 0) continue;
         for (int i = 0; i < 3; ++i) {
-            if (pollFds[i].fd < 0 || (pollFds[i].revents & POLLIN) == 0) continue;
+            if (pollFds[i].fd < 0) continue;
+            if (pollFds[i].revents & (POLLHUP | POLLERR | POLLNVAL)) {
+                ::close(pollFds[i].fd);
+                g_input.fds[i] = pollFds[i].fd = -1;
+                continue;
+            }
+            if ((pollFds[i].revents & POLLIN) == 0) continue;
             input_event events[16];
             ssize_t got = ::read(pollFds[i].fd, events, sizeof(events));
-            if (got <= 0) continue;
+            if (got <= 0) {
+                if (got < 0 && (errno == EAGAIN || errno == EINTR)) continue;
+                ::close(pollFds[i].fd);
+                g_input.fds[i] = pollFds[i].fd = -1;
+                continue;
+            }
             const int count = static_cast<int>(got / sizeof(input_event));
             for (int e = 0; e < count; ++e) {
                 const input_event& ev = events[e];
@@ -308,6 +406,11 @@ Java_quasar_rubcut_openio_data_display_NativeDisplay_nativeStopDisplay(JNIEnv*, 
     g_display.stop();
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_quasar_rubcut_openio_data_display_NativeDisplay_nativeSuspendDisplay(JNIEnv*, jobject, jboolean keepScreen) {
+    g_display.stop(true, keepScreen);
+}
+
 extern "C" JNIEXPORT jboolean JNICALL
 Java_quasar_rubcut_openio_data_display_NativeDisplay_nativeSetScreen(JNIEnv* env, jobject, jintArray pixels) {
     if (pixels == nullptr) return JNI_FALSE;
@@ -318,6 +421,13 @@ Java_quasar_rubcut_openio_data_display_NativeDisplay_nativeSetScreen(JNIEnv* env
     {
         std::lock_guard<std::mutex> lock(g_display.mutex);
         if (!g_display.running.load(std::memory_order_acquire)) return JNI_FALSE;
+        g_display.screenMetrics.published.fetch_add(1, std::memory_order_relaxed);
+        if (g_display.haveScreen && g_display.screen == copy) {
+            g_display.screenMetrics.duplicates.fetch_add(1, std::memory_order_relaxed);
+            return JNI_TRUE;
+        }
+        if (g_display.screenDirty) g_display.screenMetrics.coalesced.fetch_add(1, std::memory_order_relaxed);
+        g_display.haveScreen = true;
         g_display.screen = copy;
         g_display.screenDirty = true;
     }
@@ -335,6 +445,13 @@ Java_quasar_rubcut_openio_data_display_NativeDisplay_nativeSetRing(JNIEnv* env, 
     {
         std::lock_guard<std::mutex> lock(g_display.mutex);
         if (!g_display.running.load(std::memory_order_acquire)) return JNI_FALSE;
+        g_display.ringMetrics.published.fetch_add(1, std::memory_order_relaxed);
+        if (g_display.haveRing && g_display.ring == copy) {
+            g_display.ringMetrics.duplicates.fetch_add(1, std::memory_order_relaxed);
+            return JNI_TRUE;
+        }
+        if (g_display.ringDirty) g_display.ringMetrics.coalesced.fetch_add(1, std::memory_order_relaxed);
+        g_display.haveRing = true;
         g_display.ring = copy;
         g_display.ringDirty = true;
     }
@@ -349,6 +466,13 @@ Java_quasar_rubcut_openio_data_display_NativeDisplay_nativeDisplayInfo(JNIEnv* e
              static_cast<int>(g_display.screenFb.var.xres), static_cast<int>(g_display.screenFb.var.yres),
              static_cast<int>(g_display.ringFb.var.xres), static_cast<int>(g_display.ringFb.var.yres));
     return env->NewStringUTF(buffer);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_quasar_rubcut_openio_data_display_NativeDisplay_nativeDisplayMetrics(JNIEnv* env, jobject) {
+    const std::string json = "{\"screen\":" + g_display.screenMetrics.json() +
+        ",\"ring\":" + g_display.ringMetrics.json() + "}";
+    return env->NewStringUTF(json.c_str());
 }
 
 // Read the driver's current shadow buffer without unblanking or committing it.
@@ -418,8 +542,9 @@ Java_quasar_rubcut_openio_data_input_NativeInput_nativeStartInput(JNIEnv* env, j
         g_input.callback = nullptr;
         return JNI_FALSE;
     }
-    const char* paths[3] = {"/dev/input/event0", "/dev/input/event2", "/dev/input/event4"};
-    for (int i = 0; i < 3; ++i) {
+    // inputLoop verifies the remote name on the initial open and every reconnect.
+    const char* paths[2] = {"/dev/input/event0", "/dev/input/event2"};
+    for (int i = 0; i < 2; ++i) {
         g_input.fds[i] = ::open(paths[i], O_RDONLY | O_CLOEXEC | O_NONBLOCK);
         if (g_input.fds[i] < 0) LOGW("open %s failed: %s", paths[i], strerror(errno));
     }
@@ -456,9 +581,9 @@ Java_quasar_rubcut_openio_data_input_NativeInput_nativeReadMicSwitch(JNIEnv*, jo
 //
 // The original screen visualisers are not configurable files: they are C++
 // classes inside libquasar_daemons.so. io.sdk loads that library straight from
-// /system/priv-app/ServicesIosdk/ServicesIosdk.apk, where it is stored
-// uncompressed, so bionic can dlopen it through the
-// "apk!/lib/arm64-v8a/<name>" path. We call the very same draw functions on a
+// /system/priv-app/ServicesIosdk/ServicesIosdk.apk. The Android app copies the
+// library and its dependencies into its code cache before loading, since its
+// classloader namespace does not admit the system APK. We call the draw functions on a
 // struct that mirrors the fields they read, which keeps the picture identical
 // to what the Station itself draws instead of an approximation.
 // ---------------------------------------------------------------------------
@@ -471,7 +596,7 @@ struct StockBridge {
     std::mutex mutex;
     void* base = nullptr;
     bool ready = false;
-    unsigned char object[0x200];
+    alignas(8) unsigned char object[0x200];
     float state[64];
 };
 
@@ -482,15 +607,6 @@ const char* const kStockDeps[] = {
     "libiconv.so",
     "libglib.so",
     "libtflite.so",
-    "libavahi-common.so",
-    "libavahi-core.so",
-    "libDspConfig.so",
-    "libSimpleSetup.so",
-    "libdatastore_shared_counter.so",
-    "libquark_yaos_shm_transport_runtime.so",
-    "libquark_tv.so",
-    "libquasar_gstreamer.so",
-    "libleds.so",
 };
 
 int stockPhdrCallback(struct dl_phdr_info* info, size_t, void*) {
@@ -498,12 +614,40 @@ int stockPhdrCallback(struct dl_phdr_info* info, size_t, void*) {
     const char* slash = strrchr(info->dlpi_name, '/');
     const char* name = slash ? slash + 1 : info->dlpi_name;
     if (strcmp(name, kStockLibName) != 0) return 0;
+    // Offsets below are valid only for the inspected firmware 921 library.
+    // A different system APK must use the portable renderer, never jump into
+    // unrelated native code. Compare the loaded ELF's GNU build ID.
+    const unsigned char expected[] = {
+        0x7b,0xb6,0x01,0x5e,0xd1,0x06,0xc6,0xec,0xfa,0x5d,
+        0xe3,0x6b,0x77,0xaa,0xb7,0x07,0x9f,0xa5,0x60,0x7f,
+    };
+    bool matches = false;
+    for (size_t i = 0; i < info->dlpi_phnum; ++i) {
+        const auto& phdr = info->dlpi_phdr[i];
+        if (phdr.p_type != PT_NOTE) continue;
+        const auto* begin = reinterpret_cast<const unsigned char*>(info->dlpi_addr + phdr.p_vaddr);
+        const auto* end = begin + phdr.p_memsz;
+        for (const auto* cursor = begin; cursor + sizeof(ElfW(Nhdr)) <= end;) {
+            ElfW(Nhdr) note;
+            std::memcpy(&note, cursor, sizeof(note));
+            const size_t names = (static_cast<size_t>(note.n_namesz) + 3) & ~size_t(3);
+            const size_t descs = (static_cast<size_t>(note.n_descsz) + 3) & ~size_t(3);
+            cursor += sizeof(note);
+            if (names > static_cast<size_t>(end - cursor) || descs > static_cast<size_t>(end - cursor) - names) break;
+            if (note.n_type == NT_GNU_BUILD_ID && note.n_namesz == 4 &&
+                std::memcmp(cursor, "GNU", 4) == 0 && note.n_descsz == sizeof(expected) &&
+                std::memcmp(cursor + names, expected, sizeof(expected)) == 0) matches = true;
+            cursor += names + descs;
+        }
+    }
+    if (!matches) { LOGW("stock renderer build ID unsupported; using portable renderer"); return 1; }
     g_stock.base = reinterpret_cast<void*>(info->dlpi_addr);
     return 1;
 }
 
 bool stockLoad(const std::string& apkPath) {
-    const std::string dir = apkPath + "!/lib/arm64-v8a";
+    const bool isApk = apkPath.size() >= 4 && apkPath.compare(apkPath.size() - 4, 4, ".apk") == 0;
+    const std::string dir = isApk ? apkPath + "!/lib/arm64-v8a" : apkPath;
     for (const char* dep : kStockDeps) {
         const std::string path = dir + "/" + dep;
         if (dlopen(path.c_str(), RTLD_NOW | RTLD_GLOBAL) == nullptr) {
@@ -602,18 +746,17 @@ Java_quasar_rubcut_openio_data_display_NativeStock_nativeStockRender(
             break;
         case 1:  // WaveSpectrogram::render
             putU64(obj, 0x00, base + 0x48a28e0);
-            putU64(obj, 0x60, static_cast<uint64_t>(ipv[0]));  // band count
+            putU64(obj, 0x60, static_cast<uint64_t>(ipv[0]));  // spline order
             putF32(obj, 0x68, fpv[0]);                         // minimum amplitude
             putF32(obj, 0x6c, fpv[1]);                         // brightness fading
-            putU64(obj, 0x70, static_cast<uint64_t>(ipv[1]));  // dense columns
-            putU64(obj, 0x74, static_cast<uint64_t>(ipv[2]));  // half height
+            std::memcpy(obj + 0x70, &ipv[1], sizeof(int32_t));  // bar width
+            std::memcpy(obj + 0x74, &ipv[2], sizeof(int32_t));  // origin
             entry = 0x45b9cf0;
             break;
         case 2:  // BricksSpectrogram::render
             putU64(obj, 0x00, base + 0x48a2870);
             putU64(obj, 0x50, static_cast<uint64_t>(ipv[0]));  // brick width
-            putU64(obj, 0x54, static_cast<uint64_t>(ipv[1]));  // brick height
-            putU64(obj, 0x58, static_cast<uint64_t>(ipv[2]));  // brick height (rows)
+            putU64(obj, 0x58, static_cast<uint64_t>(ipv[1]));  // brick height
             putF32(obj, 0x64, fpv[3]);                         // falloff speed
             putF32(obj, 0x68, fpv[0]);                         // brick colour
             putF32(obj, 0x6c, fpv[2]);                         // falloff colour

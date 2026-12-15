@@ -1,10 +1,16 @@
 package quasar.rubcut.openio.data.display
 
+import android.content.Context
+import android.util.Log
+import java.io.File
+import java.util.zip.ZipFile
+
 /**
  * JNI entry point to the stock io.sdk renderers.
  *
- * The native side dlopens `libquasar_daemons.so` straight from the ServicesIosdk
- * APK and calls its own `PadsSpectrogram` / `WaveSpectrogram` /
+ * Copies the firmware's libraries into the app's private code cache, where
+ * Android's classloader namespace permits dlopen. The native side calls
+ * `PadsSpectrogram` / `WaveSpectrogram` /
  * `BricksSpectrogram` draw functions, so the panel shows exactly what the
  * Station draws. Every call is defensive: if the library is missing or the
  * device rejects the mapping we simply fall back to the Kotlin renderer.
@@ -14,22 +20,42 @@ object NativeStock {
 
     private var loadAttempted = false
     private var libraryLoaded = false
-    private var ready = false
+    @Volatile var isReady = false
+        private set
+    private var initAttempted = false
 
     @Synchronized
-    fun ensure(apkPath: String): Boolean {
+    fun prepare(context: Context, apkPath: String): Boolean {
+        if (initAttempted) return isReady
+        initAttempted = true
+        val directory = runCatching {
+            val cache = File(context.codeCacheDir, "stock-renderer").apply { mkdirs() }
+            ZipFile(apkPath).use { zip ->
+                for (name in listOf("libiconv.so", "libglib.so", "libtflite.so", "libquasar_daemons.so")) {
+                    val entry = checkNotNull(zip.getEntry("lib/arm64-v8a/$name"))
+                    val file = File(cache, name)
+                    val stamp = File(cache, "$name.crc")
+                    if (file.length() != entry.size || !stamp.exists() || stamp.readText() != entry.crc.toString()) {
+                        val temporary = File(cache, "$name.tmp")
+                        zip.getInputStream(entry).use { input -> temporary.outputStream().use { input.copyTo(it) } }
+                        check(temporary.length() == entry.size && temporary.renameTo(file))
+                        stamp.writeText(entry.crc.toString())
+                    }
+                }
+            }
+            cache.absolutePath
+        }.onFailure { Log.w("QuasarNative", "Stock renderer cache unavailable", it) }.getOrNull() ?: return false
         if (!loadAttempted) {
             loadAttempted = true
             libraryLoaded = runCatching { System.loadLibrary("quasar_native") }.isSuccess
         }
         if (!libraryLoaded) return false
-        if (ready) return true
-        ready = runCatching { nativeStockInit(apkPath) }.getOrDefault(false)
-        return ready
+        isReady = runCatching { nativeStockInit(directory) }.getOrDefault(false)
+        return isReady
     }
 
     fun render(style: Int, ip: IntArray, fp: FloatArray, levels: FloatArray, out: FloatArray): Boolean {
-        if (!ready) return false
+        if (!isReady) return false
         return runCatching { nativeStockRender(style, ip, fp, levels, out) }.getOrDefault(false)
     }
 

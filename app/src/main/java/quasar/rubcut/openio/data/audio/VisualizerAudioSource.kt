@@ -4,9 +4,12 @@ import android.media.audiofx.Visualizer
 import android.os.SystemClock
 import android.util.Log
 import quasar.rubcut.openio.domain.model.AudioChunk
+import quasar.rubcut.openio.domain.audio.Pcm8Signal
+import quasar.rubcut.openio.domain.audio.WaveformResampler
 import quasar.rubcut.openio.domain.port.AudioCapture
-import kotlin.math.pow
-import kotlin.math.sqrt
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 
 /**
  * Playback capture through the platform Visualizer effect.
@@ -22,8 +25,9 @@ import kotlin.math.sqrt
  * the same non-issue-free policy path and additionally competed with Alice
  * for the microphone.
  *
- * The effect is opened once per visualiser session, with waveform capture at
- * the mixer rate and decimation to 16 kHz for the render engine.
+ * Waveforms are polled on one worker and all native calls share the lifecycle
+ * lock. Android 9's native callback thread can outlive release() and access a
+ * destroyed mutex, so setDataCaptureListener is deliberately not used.
  */
 class VisualizerAudioSource(
     private val onChunk: (AudioChunk) -> Unit,
@@ -39,8 +43,17 @@ class VisualizerAudioSource(
     private var lastChunkAt = 0L
 
     private var effect: Visualizer? = null
+    private var resampler: WaveformResampler? = null
+
+    private val captureWorker = Executors.newSingleThreadScheduledExecutor { task ->
+        Thread(task, "quasar-waveform").apply { isDaemon = true }
+    }
+    private var captureTask: ScheduledFuture<*>? = null
 
     private var callbacks = 0
+
+    @Volatile
+    private var lastRecoveryAt = 0L
 
     @Volatile
     var captureRate = targetRate
@@ -53,14 +66,21 @@ class VisualizerAudioSource(
     val isRunning: Boolean
         get() = running && effect != null
 
-    override fun start(): Boolean = synchronized(lifecycle) {
-        if (isRunning) return true
+    @Volatile var sessionId = 0
+        private set
+    val source get() = if (sessionId == 0) "visualizer-mix" else "visualizer-bluetooth"
+
+    override fun start() = start(0)
+
+    fun start(session: Int): Boolean = synchronized(lifecycle) {
+        if (isRunning && sessionId == session) return true
         shutdownLocked()
+        sessionId = session
         lastError = null
 
         val created = try {
             // Session 0 attaches to the global output mix on this platform.
-            Visualizer(0)
+            Visualizer(session)
         } catch (e: Exception) {
             lastError = "Visualizer: ${e.message}"
             Log.e(TAG, lastError ?: "visualizer create failed", e)
@@ -69,66 +89,28 @@ class VisualizerAudioSource(
         val maxSize = Visualizer.getCaptureSizeRange().last()
         val requested = Integer.highestOneBit(minOf(DEFAULT_CAPTURE_SIZE, maxSize))
         try {
-            created.captureSize = requested
+            check(created.setCaptureSize(requested) == Visualizer.SUCCESS) { "capture size rejected" }
+            // Android's default NORMALIZED mode also boosts every short block
+            // to full height. The renderer needs the actual playback level.
+            check(created.setScalingMode(Visualizer.SCALING_MODE_AS_PLAYED) == Visualizer.SUCCESS) {
+                "fixed waveform scale rejected"
+            }
         } catch (e: Exception) {
-            lastError = "captureSize: ${e.message}"
+            lastError = "capture setup: ${e.message}"
             runCatching { created.release() }
             return false
         }
         captureRate = normalizeRate(created.samplingRate).takeIf { it > 0 } ?: DEFAULT_MIX_RATE
 
         try {
-            val maxRate = Visualizer.getMaxCaptureRate()
-            val measureSignal = runCatching {
-                created.setMeasurementMode(Visualizer.MEASUREMENT_MODE_PEAK_RMS) == Visualizer.SUCCESS
-            }.getOrDefault(false)
-            val measurement = Visualizer.MeasurementPeakRms()
-            Log.i(
-                TAG,
-                "mix=${captureRate}Hz maxCaptureRate=$maxRate mHz capture=$requested",
-            )
-            created.setDataCaptureListener(
-                object : Visualizer.OnDataCaptureListener {
-                    override fun onWaveFormDataCapture(
-                        visualizer: Visualizer?,
-                        waveform: ByteArray?,
-                        samplingRate: Int,
-                    ) {
-                        if (!running || waveform == null || waveform.isEmpty()) return
-                        if (callbacks++ % 50 == 0) {
-                            Log.d(TAG, "waveform #$callbacks size=${waveform.size} rate=$samplingRate")
-                        }
-                        emit(waveform, if (samplingRate > 0) normalizeRate(samplingRate) else captureRate)
-                        // Measurements use the real signal level, independent
-                        // of the waveform normalisation used for drawing.
-                        val measured = measureSignal && runCatching {
-                            created.getMeasurementPeakRms(measurement) == Visualizer.SUCCESS
-                        }.getOrDefault(false)
-                        val rms = if (measured) {
-                            10.0.pow(measurement.mRms / 2000.0)
-                        } else {
-                            // Some effects only support 8-bit waveforms. Remove
-                            // DC and reject one-quantum dither in that fallback.
-                            val mean = waveform.sumOf { (it.toInt() and 255).toDouble() } / waveform.size
-                            val ac = sqrt(waveform.sumOf { val v = (it.toInt() and 255) - mean; v * v } / waveform.size) / 128
-                            if (ac > .012) ac else 0.0
-                        }
-                        onLevel(rms, SystemClock.elapsedRealtime())
-                    }
-
-                    override fun onFftDataCapture(
-                        visualizer: Visualizer?,
-                        fft: ByteArray?,
-                        samplingRate: Int,
-                    ) = Unit
-                },
-                maxRate,
-                true,
-                false,
-            )
             running = true
             effect = created
-            created.enabled = true
+            val enableStatus = created.setEnabled(true)
+            check(enableStatus == Visualizer.SUCCESS) { "enable failed: $enableStatus" }
+            val waveform = ByteArray(requested)
+            captureTask = captureWorker.scheduleAtFixedRate(
+                { poll(created, waveform) }, 0, CAPTURE_INTERVAL_MS, TimeUnit.MILLISECONDS,
+            )
         } catch (e: Exception) {
             running = false
             effect = null
@@ -143,30 +125,68 @@ class VisualizerAudioSource(
         return true
     }
 
+    private fun poll(created: Visualizer, waveform: ByteArray) = synchronized(lifecycle) {
+        if (!running || effect !== created) return
+        try {
+            val status = created.getWaveForm(waveform)
+            if (status != Visualizer.SUCCESS) {
+                lastError = "waveform: $status"
+                Log.w(TAG, "Visualizer read failed: $status")
+                shutdownLocked()
+                return
+            }
+            callbacks++
+            emit(waveform, captureRate)
+            onLevel(Pcm8Signal.rms(waveform), SystemClock.elapsedRealtime())
+        } catch (error: Exception) {
+            lastError = "waveform: ${error.message}"
+            Log.w(TAG, "Visualizer read failed", error)
+            shutdownLocked()
+        }
+    }
+
+    /** A dead AudioFlinger effect can remain enabled forever without another callback. */
+    fun recoverIfStalled(playbackActive: Boolean): Boolean = synchronized(lifecycle) {
+        val now = SystemClock.elapsedRealtime()
+        if (!playbackActive || (isRunning && now - lastChunkAt < STALL_TIMEOUT_MS) ||
+            now - lastRecoveryAt < STALL_TIMEOUT_MS) return false
+        lastRecoveryAt = now
+        Log.w(TAG, "No output samples for ${now - lastChunkAt} ms during playback; recreating Visualizer")
+        shutdownLocked()
+        start(sessionId)
+    }
+
     /** Visualizer reports rates in milliHertz (44100000 = 44.1 kHz). */
     private fun normalizeRate(raw: Int): Int = if (raw > 1000) raw / 1000 else raw
 
-    /** Called on the AudioFlinger effect thread: keep it allocation-light. */
+    /** Called on the waveform worker while holding the lifecycle lock. */
     private fun emit(waveform: ByteArray, samplingRate: Int) {
         val rate = samplingRate.coerceAtLeast(1)
-        val step = rate.toDouble() / targetRate
-        val count = maxOf(1, (waveform.size / step).toInt())
-        val out = ShortArray(count)
-        for (i in 0 until count) {
-            val index = (i * step).toInt().coerceIn(0, waveform.lastIndex)
+        val count = maxOf(1, (waveform.size.toLong() * targetRate / rate).toInt())
+        val input = ShortArray(waveform.size) { i ->
             // Visualizer waveforms are unsigned 8-bit PCM centred on 128.
-            val value = ((waveform[index].toInt() and 0xFF) - 128) shl 8
-            out[i] = value.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            (((waveform[i].toInt() and 0xFF) - 128) shl 8).toShort()
+        }
+        val sampler = resampler?.takeIf { it.sourceSize == input.size && it.targetSize == count }
+            ?: WaveformResampler(input.size, count).also { resampler = it }
+        val filtered = sampler.resample(input)
+        val out = ShortArray(count) { i ->
+            filtered[i].toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
         }
         val now = SystemClock.elapsedRealtime()
         lastChunkAt = now
         onChunk(AudioChunk(samples = out, sampleRate = targetRate, timestampMs = now))
     }
 
-    override fun stop() = synchronized(lifecycle) { shutdownLocked() }
+    override fun stop() = synchronized(lifecycle) {
+        shutdownLocked()
+        sessionId = 0
+    }
 
     private fun shutdownLocked() {
         running = false
+        captureTask?.cancel(false)
+        captureTask = null
         val active = effect
         effect = null
         if (active != null) {
@@ -182,5 +202,9 @@ class VisualizerAudioSource(
         private const val DEFAULT_CAPTURE_SIZE = 1024
 
         private const val DEFAULT_MIX_RATE = 48_000
+
+        private const val STALL_TIMEOUT_MS = 5_000L
+
+        private const val CAPTURE_INTERVAL_MS = 20L
     }
 }

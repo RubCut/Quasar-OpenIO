@@ -5,7 +5,7 @@ add_library(quasar_native SHARED
         quasar_native.cpp)
 
 target_compile_features(quasar_native PRIVATE cxx_std_17)
-target_compile_options(quasar_native PRIVATE -Wall -Wextra -Wno-unused-parameter)
+target_compile_options(quasar_native PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
 target_link_libraries(quasar_native PRIVATE android log m)
 
 # The launcher is a standalone PIE executable. It is built by build.sh with

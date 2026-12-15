@@ -53,6 +53,27 @@
           <div class="panel-body"><div class="segments mode-switch" role="group" aria-labelledby="modeTitle"><button data-mode="auto" aria-pressed="false" disabled>Авто</button><button data-mode="clock" aria-pressed="false" disabled>Часы</button><button data-mode="oscilloscope" aria-pressed="false" disabled>Визуализатор</button><button data-mode="off" aria-pressed="false" disabled>Выключен</button></div><p id="modeHint" class="hint">В «Авто» экран переключается между часами и визуализатором.</p></div>
         </section>
       </div>
+      <section class="panel" aria-labelledby="displayLeaseTitle">
+        <div class="panel-heading"><h2 id="displayLeaseTitle">Экран и кольцо для приложений</h2><span id="displayLeaseState" class="muted" role="status">Ожидание</span></div>
+        <div class="panel-body">
+          <div class="segments" role="group" aria-labelledby="displayLeaseTitle">
+            <button id="displayLeaseAcquire" disabled>Освободить на 5 минут</button>
+            <button id="displayLeaseRelease" disabled>Вернуть управление</button>
+          </div>
+          <p id="displayLeaseHint" class="hint">OpenIO временно прекращает вывод на экран и кольцо. Защита от штатного io остаётся включённой. Через пять минут вывод вернётся автоматически.</p>
+        </div>
+      </section>
+      <section class="panel" aria-labelledby="sdkProcessTitle">
+        <div class="panel-heading"><h2 id="sdkProcessTitle">Процесс yandex.io.sdk</h2><span id="sdkProcessState" class="muted">Ожидание</span></div>
+        <div class="panel-body">
+          <div class="segments" role="group" aria-labelledby="sdkProcessTitle">
+            <button data-sdk-action="start" disabled>Запустить</button>
+            <button data-sdk-action="stop" disabled>Остановить + watchdog</button>
+            <button id="sdkResume" disabled hidden>Продолжить приостановленный процесс</button>
+          </div>
+          <p id="sdkProcessHint" class="hint">Ожидание состояния Станции.</p>
+        </div>
+      </section>
       <section class="panel" aria-labelledby="volumeTitle">
         <div class="panel-heading"><h2 id="volumeTitle">Громкость</h2><span class="muted">Общая для кольца, пульта и панели</span></div>
         <div class="panel-body"><div class="range-field volume-field"><button id="volumeDown" aria-label="Уменьшить громкость на один шаг" disabled>−</button><input id="volume" type="range" min="0" max="100" step="1" value="0" aria-label="Системная громкость" disabled><button id="volumeUp" aria-label="Увеличить громкость на один шаг" disabled>+</button><span class="volume-value"><output id="volumeValue" for="volume">—</output> %</span></div><p id="lastInput" class="hint" aria-live="polite">Поверните кольцо или нажмите кнопку пульта</p></div>
@@ -60,11 +81,59 @@
     </div>
 
     <div data-view="settings" hidden>
-      <p class="page-description">Параметры OpenIO. Изменения применяются и сохраняются сразу.</p>
+      <p class="page-description">Для имён Bluetooth и кнопки Алисы нажмите «Сохранить». Остальные настройки применяются сразу.</p>
       <div class="settings-grid">
+        <section class="panel settings-wide" aria-labelledby="bluetoothTitle">
+          <h2 id="bluetoothTitle">Bluetooth</h2>
+          <div class="form-row">
+            <span id="btModeLabel" class="field-label">Режим Станции</span>
+            <div class="field-body">
+              <div class="segments" role="group" aria-labelledby="btModeLabel">
+                <button data-bt-mode="receiver" aria-pressed="false" disabled>Приёмник</button>
+                <button data-bt-mode="sender" aria-pressed="false" disabled>Отправитель</button>
+              </div>
+              <p id="btState" class="hint" role="status">Определяем режим…</p>
+              <p class="hint">Смена режима разрывает текущее аудиосоединение Bluetooth. Сопряжения сохраняются.</p>
+            </div>
+          </div>
+          <div class="form-row"><span class="field-label">Новое устройство</span><div class="field-body">
+            <button id="btPair" type="button" disabled>Открыть сопряжение на ТВ</button>
+            <p id="btPairHint" class="hint">Для сопряжения потребуется пульт Станции.</p>
+          </div></div>
+          <form id="btNames">
+            <div class="form-row"><label class="field-label" for="btReceiver">Имя приёмника</label><div class="field-body"><input id="btReceiver" type="text" required maxlength="248" autocomplete="off" disabled><p class="hint">Телефон передаёт звук на Станцию.</p></div></div>
+            <div class="form-row"><label class="field-label" for="btSender">Имя отправителя</label><div class="field-body"><input id="btSender" type="text" required maxlength="248" autocomplete="off" disabled><p class="hint">Станция передаёт звук на наушники или колонку.</p></div></div>
+            <div class="form-row"><span class="field-label">Имена Bluetooth</span><div class="field-body"><button id="btSave" disabled>Сохранить имена</button><p id="btError" class="hint" role="alert" hidden></p></div></div>
+          </form>
+        </section>
+
+        <section class="panel settings-wide" aria-labelledby="aliceTitle">
+          <div class="panel-heading"><h2 id="aliceTitle">Кнопка Алисы</h2><button id="aliceReload" type="button" disabled>Обновить список</button></div>
+          <form id="aliceForm">
+            <div class="form-row"><label class="field-label" for="aliceType">При нажатии на Станции</label><div class="field-body">
+              <select id="aliceType" disabled><option value="none">Без действия OpenIO</option><option value="app">Открыть приложение</option><option value="activity">Открыть Activity</option><option value="intent">Отправить Intent</option></select>
+              <p class="hint" id="aliceHint">Настройка относится к кнопке на корпусе. Кнопка пульта работает отдельно.</p>
+            </div></div>
+            <div class="form-row" id="aliceAppRow" hidden><label class="field-label" for="aliceApp">Приложение</label><div class="field-body"><select id="aliceApp" disabled></select><p class="hint" id="alicePackage"></p></div></div>
+            <div class="form-row" id="aliceActivityRow" hidden><label class="field-label" for="aliceActivity">Activity</label><div class="field-body"><select id="aliceActivity" disabled></select><p class="hint" id="aliceClass"></p></div></div>
+            <div class="form-row" id="aliceDeliveryRow" hidden><label class="field-label" for="aliceDelivery">Способ отправки</label><div class="field-body">
+              <select id="aliceDelivery" disabled><option value="activity">Открыть Activity</option><option value="broadcast">Отправить Broadcast</option><option value="service">Запустить службу</option><option value="foreground_service">Запустить службу с уведомлением</option></select>
+              <p class="hint" id="aliceServiceHint" hidden></p>
+            </div></div>
+            <div class="form-row" id="aliceIntentRow" hidden><label class="field-label" for="aliceIntent">Action или URI</label><div class="field-body">
+              <input id="aliceIntent" type="text" autocomplete="off" spellcheck="false" maxlength="4096" placeholder="android.intent.action.ASSIST" disabled>
+              <p class="hint">Для вызова Gemini выберите Gemini Station, «Открыть Activity» и укажите <code>android.intent.action.ASSIST</code>. Можно вставить ссылку или полный <code>intent:…#Intent;…;end</code>.</p>
+            </div></div>
+            <div class="form-row"><span class="field-label">Назначение кнопки</span><div class="field-body">
+              <div class="segments"><button id="aliceSave" disabled>Сохранить действие</button><button id="aliceTest" type="button" disabled>Проверить запуск</button></div>
+              <p class="hint" id="aliceMessage" role="status">Загружаем настройки…</p>
+            </div></div>
+          </form>
+        </section>
+
         <section class="panel settings-wide" aria-labelledby="autoTitle">
           <h2 id="autoTitle">Автоматическое переключение</h2>
-          <div class="form-row"><label class="field-label" for="autoDetection">Определять воспроизведение</label><div class="field-body"><select id="autoDetection" disabled><option value="media">По состоянию плеера</option><option value="sound">По звуку</option></select><p id="detectionHint" class="hint">По состоянию плеера: используются сведения Android о воспроизведении.</p></div></div>
+          <div class="form-row"><label class="field-label" for="autoDetection">Определять воспроизведение</label><div class="field-body"><select id="autoDetection" disabled><option value="media">По воспроизведению</option><option value="sound">По звуку</option></select><p id="detectionHint" class="hint">Визуализатор включается при воспроизведении. Открытый плеер на паузе его не включает.</p></div></div>
           <div id="startRow" class="form-row" hidden><label class="field-label" for="startSeconds">Включить визуализатор после звука</label><div class="field-body"><div class="number-field"><input id="startSeconds" type="number" min="0.1" max="60" step="0.1" value="1" inputmode="decimal" disabled><span>сек.</span></div><p class="hint">Звук должен продолжаться всё это время. Короткие сигналы и щелчки оставляют часы на экране.</p></div></div>
           <div id="silenceRow" class="form-row" hidden><label class="field-label" for="silenceSeconds">Вернуться к часам после тишины</label><div class="field-body"><div class="number-field"><input id="silenceSeconds" type="number" min="0.1" max="60" step="0.1" value="1" inputmode="decimal" disabled><span>сек.</span></div><p class="hint">Отдельная задержка выключения визуализатора. Паузы короче этого времени его не выключают.</p></div></div>
           <div class="form-row"><span class="field-label">Источник звука</span><div class="field-body"><span id="audioState">Ожидание</span><p class="hint">Анализируется воспроизводимый звук Станции. Микрофон не используется.</p></div></div>
@@ -85,15 +154,22 @@
 
         <section class="panel" aria-labelledby="visualizerTitle">
           <h2 id="visualizerTitle">Визуализатор</h2>
+          <div class="form-row"><label class="field-label" for="visualizerStyle">Рисунок</label><div class="field-body"><select id="visualizerStyle" disabled><option value="quasar.oscilloscope/visualizer.scope.wave">Осциллограф · Furnace</option><option value="quasar.yandex-station2/visualizer.pads">Квадраты</option><option value="quasar.yandex-station2/visualizer.bricksSmall">Кирпичики</option><option value="quasar.yandex-station2/visualizer.barsBottom">Столбики снизу</option><option value="quasar.yandex-station2/visualizer.barsCenter">Столбики от центра</option><option value="quasar.yandex-station2/visualizer.flame">Залитая волна снизу</option><option value="quasar.yandex-station2/visualizer.waveCenter">Залитая волна от центра</option><option value="quasar.yandex-station2/visualizer.random">Менять автоматически</option><option value="quasar.yandex-station2/visualizer.vinyl">Пластинка</option></select><p class="hint">Пластинка: первая секунда — замер BPM без толчков, затем вращение по темпу и увеличение на басовых ударах. Автосмена чередует шесть штатных рисунков каждые 12 секунд.</p></div></div>
           <div class="form-row"><label class="field-label" for="sensitivity">Чувствительность</label><div class="field-body"><div class="range-field"><input id="sensitivity" type="range" min="0.25" max="8" step="0.25" value="1" disabled><output id="sensitivityValue" for="sensitivity">—</output></div></div></div>
           <div class="form-row"><label class="field-label" for="fps">Частота кадров</label><div class="field-body"><select id="fps" disabled><option value="20">20 кадров/с</option><option value="30">30 кадров/с</option><option value="50">50 кадров/с</option></select></div></div>
           <div class="form-row"><label class="field-label" for="smooth">Затухание волны</label><div class="field-body"><select id="smooth" disabled><option value="0">Мгновенно</option><option value="500">0,5 секунды</option><option value="1500">1,5 секунды</option><option value="3000">3 секунды</option></select><p class="hint">Влияет на рисунок волны. Время тишины для «Авто» задаётся отдельно.</p></div></div>
           <div class="form-row"><span class="field-label">Кольцо в режиме визуализатора</span><div class="field-body"><label class="checkbox" for="visualizerRingEnabled"><input id="visualizerRingEnabled" type="checkbox" disabled><span>Показывать уровень звука</span></label></div></div>
         </section>
 
+        <section class="panel settings-wide" aria-labelledby="mediaFeedbackTitle"><h2 id="mediaFeedbackTitle">Пауза и воспроизведение</h2><div class="form-row"><span class="field-label">При смене состояния плеера</span><div class="field-body"><label class="checkbox" for="mediaAnimations"><input id="mediaAnimations" type="checkbox" disabled><span>Показывать штатные анимации</span></label><p class="hint">Возобновление — Resume, переход на паузу — Pause. Каждая анимация проигрывается один раз, затем возвращаются выбранный визуализатор или часы.</p></div></div></section>
+
         <section class="panel settings-wide" aria-labelledby="feedbackTitle"><h2 id="feedbackTitle">Индикация громкости</h2><div class="form-row"><span class="field-label">При изменении громкости</span><div class="field-body"><label class="checkbox" for="volumeFeedback"><input id="volumeFeedback" type="checkbox" disabled><span>Показывать анимацию на экране и кольце</span></label><p class="hint">Поворот кольца показывает точное положение громкости. Пульт прокручивает анимацию при переходе между уровнями; внутри уровня — короткий импульс. Кольцо остаётся тёмным, если отключено для текущего режима.</p></div></div></section>
 
         <section class="panel settings-wide" aria-labelledby="microphoneTitle"><h2 id="microphoneTitle">Микрофон</h2><div class="form-row"><span class="field-label">Доступ для приложений</span><div class="field-body"><label class="checkbox" for="micPassthrough"><input id="micPassthrough" type="checkbox" disabled><span>Передать микрофон приложениям Android</span></label><p id="microphoneHint" class="hint">Ожидание состояния микрофона.</p></div></div></section>
+        <section class="panel settings-wide" aria-labelledby="launcherTitle">
+          <h2 id="launcherTitle">Меню приложений ТВ</h2>
+          <div class="panel-body"><button id="showLauncher" disabled>Показать значок Quasar OpenIO</button></div>
+        </section>
       </div>
     </div>
     <footer><span>Quasar OpenIO <span id="version"></span></span><span id="stationAddress">Локальная панель Станции</span></footer>

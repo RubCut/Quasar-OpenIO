@@ -36,6 +36,11 @@ android {
 
     buildFeatures {
         buildConfig = true
+        compose = true
+    }
+
+    composeOptions {
+        kotlinCompilerExtensionVersion = "1.5.14"
     }
 
     compileOptions {
@@ -80,29 +85,11 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     implementation(project(":domain"))
     implementation("org.jetbrains.kotlin:kotlin-stdlib:1.9.24")
-    // Material Design 3 runtime: AppCompat gives us DayNight theming,
-    // MaterialComponents is not available in the offline Gradle cache.
-    implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.compose.foundation:foundation:1.7.5")
+    implementation("androidx.tv:tv-material:1.0.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.6")
+    implementation("com.google.zxing:core:3.5.3")
     implementation("androidx.core:core-ktx:1.13.1")
-    // Offline build: appcompat 1.7.0 pins lifecycle 2.6.1 / annotation 1.6.0,
-    // which are absent from the local Gradle cache. 2.8.6 / 1.8.1 are cached
-    // and binary-compatible, so constrain the graph onto them.
-    constraints {
-        implementation("androidx.lifecycle:lifecycle-common:2.8.6")
-        implementation("androidx.lifecycle:lifecycle-common-java8:2.8.6")
-        implementation("androidx.lifecycle:lifecycle-livedata:2.8.6")
-        implementation("androidx.lifecycle:lifecycle-livedata-core:2.8.6")
-        implementation("androidx.lifecycle:lifecycle-runtime:2.8.6")
-        implementation("androidx.lifecycle:lifecycle-viewmodel:2.8.6")
-        implementation("androidx.lifecycle:lifecycle-viewmodel-savedstate:2.8.6")
-        implementation("androidx.lifecycle:lifecycle-process:2.8.6")
-        implementation("androidx.annotation:annotation:1.8.1")
-        implementation("androidx.annotation:annotation-experimental:1.4.1")
-        implementation("androidx.collection:collection:1.4.4")
-        implementation("androidx.core:core:1.13.1")
-        implementation("androidx.activity:activity:1.9.2")
-        implementation("androidx.emoji2:emoji2-views-helper:1.3.0")
-        implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1")
-        implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
-    }
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 }

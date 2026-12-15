@@ -12,8 +12,6 @@ import quasar.rubcut.openio.domain.port.ScreenOutput
  * newest frame, so a slow panel can never block the render loop.
  */
 class NativeDisplay : ScreenOutput, RingOutput {
-    @Volatile
-    var writesEnabled: Boolean = false
     private val loaded: Boolean = try {
         System.loadLibrary("quasar_native")
         true
@@ -22,19 +20,33 @@ class NativeDisplay : ScreenOutput, RingOutput {
         false
     }
 
-    fun start(): Boolean = loaded && runCatching { nativeStartDisplay() }.getOrDefault(false)
+    private val gate = DisplayOutputGate(
+        startHardware = { loaded && runCatching { nativeStartDisplay() }.getOrDefault(false) },
+        stopHardware = { if (loaded) nativeStopDisplay() },
+        suspendHardware = { nativeSuspendDisplay(it) },
+    )
+
+    var writesEnabled: Boolean
+        get() = gate.enabled
+        set(value) { gate.enabled = value }
+
+    val outputsSuspended: Boolean get() = gate.suspended
+
+    fun start(): Boolean = gate.start()
 
     fun stop() {
-        writesEnabled = false
-        if (!loaded) return
-        runCatching { nativeStopDisplay() }
+        runCatching { gate.stop() }
     }
 
+    fun suspendOutputs(keepScreen: Boolean): Boolean = runCatching { gate.suspend(keepScreen) }.getOrDefault(false)
+
+    fun resumeOutputs(): Boolean = runCatching { gate.resume() }.getOrDefault(false)
+
     override fun drawScreen(frame: ScreenFrame): Boolean =
-        loaded && writesEnabled && runCatching { nativeSetScreen(frame.pixels) }.getOrDefault(false)
+        gate.write { runCatching { nativeSetScreen(frame.pixels) }.getOrDefault(false) }
 
     override fun drawRing(frame: RingFrame): Boolean =
-        loaded && writesEnabled && runCatching { nativeSetRing(frame.pixels) }.getOrDefault(false)
+        gate.write { runCatching { nativeSetRing(frame.pixels) }.getOrDefault(false) }
 
     fun readScreen(): ByteArray? = readFrame(false, ScreenFrame.RGB888_BYTES)
 
@@ -45,11 +57,15 @@ class NativeDisplay : ScreenOutput, RingOutput {
 
     fun info(): String = if (!loaded) "native unavailable" else runCatching { nativeDisplayInfo() }.getOrDefault("unknown")
 
+    fun metrics(): String = if (!loaded) "{}" else runCatching { nativeDisplayMetrics() }.getOrDefault("{}")
+
     private external fun nativeStartDisplay(): Boolean
     private external fun nativeStopDisplay()
+    private external fun nativeSuspendDisplay(keepScreen: Boolean)
     private external fun nativeSetScreen(pixels: IntArray): Boolean
     private external fun nativeSetRing(pixels: IntArray): Boolean
     private external fun nativeDisplayInfo(): String
+    private external fun nativeDisplayMetrics(): String
     private external fun nativeReadFrame(ring: Boolean): ByteArray?
 
     companion object {

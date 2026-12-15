@@ -33,8 +33,28 @@ class AnimationStore(
     /** Keep this one timeline cached while the encoder is being scrubbed. */
     val volumeTimeline: GifAnimation? by lazy { load("whole_volume.gif") }
 
+    private val microphoneOff: GifAnimation? by lazy { load("mics/25x16_Mics_Off.gif") }
+    private val microphoneOn: GifAnimation? by lazy { load("mics/25x16_Mics_On.gif") }
+    private val volumePulses by lazy {
+        listOf("up", "down").associateWith { direction ->
+            (0..10).map { load("rcu_volume/volume_pulse/$direction/$it.gif") }
+        }
+    }
+
     fun microphoneAnimation(muted: Boolean): GifAnimation? =
-        load(if (muted) "mics/25x16_Mics_Off.gif" else "mics/25x16_Mics_On.gif")
+        if (muted) microphoneOff else microphoneOn
+
+    fun volumePulse(direction: String, level: Int): GifAnimation? =
+        volumePulses[direction]?.getOrNull(level)
+
+    /** Decode input feedback before opening input devices; never on a key press. */
+    fun prepareFeedback() {
+        volumeTimeline
+        microphoneOff
+        microphoneOn
+        microphoneMuteRing
+        volumePulses
+    }
 
     /** Station/Quark share this original one-shot; its two-digit tokens are milliseconds. */
     val microphoneMuteRing: LedPattern? by lazy {

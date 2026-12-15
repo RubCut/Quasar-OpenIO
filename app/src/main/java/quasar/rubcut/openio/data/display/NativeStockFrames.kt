@@ -15,12 +15,10 @@ import quasar.rubcut.openio.domain.render.StockFrameSource
  * Every call is defensive — if the stock APK is missing or the mapping fails,
  * `null` falls back to the Kotlin approximation in the domain renderer.
  */
-class NativeStockFrames(
-    private val apkPath: String = DEFAULT_APK,
-) : StockFrameSource {
+class NativeStockFrames : StockFrameSource {
 
     override fun render(style: SpectrogramStyle, levels: FloatArray): FloatArray? {
-        if (!NativeStock.ensure(apkPath)) return null
+        if (!NativeStock.isReady) return null
         val ip = IntArray(8)
         val fp = FloatArray(8)
         val nativeStyle = when (style.kind) {
@@ -37,11 +35,14 @@ class NativeStockFrames(
                 fp[1] = style.brightnessGamma
                 0
             }
+            SpectrogramStyle.Kind.BARS,
+            SpectrogramStyle.Kind.FLAME,
             SpectrogramStyle.Kind.WAVE -> {
-                // WaveSpectrogram: mirrored curve, one column per panel pixel.
-                ip[0] = style.bandCount
-                ip[1] = SCREEN_WIDTH
-                ip[2] = SCREEN_HEIGHT / 2
+                // Verified against firmware 921: 0x60 is spline order;
+                // 0x70/0x74 are 32-bit bar width / origin enums.
+                ip[0] = style.splineOrder
+                ip[1] = style.barWidth
+                ip[2] = if (style.origin == SpectrogramStyle.Origin.BOTTOM) 1 else 0
                 fp[0] = 0f // minimum amplitude: rely on the zero-level check
                 fp[1] = style.brightnessFading
                 1
@@ -51,11 +52,10 @@ class NativeStockFrames(
                 // stock preset, so there is no falling peak brick.
                 ip[0] = style.brickWidth
                 ip[1] = style.brickHeight
-                ip[2] = style.brickHeight
                 ip[3] = 0
                 fp[0] = 1f // brick colour
                 fp[1] = style.brightnessFading
-                fp[2] = 1f // falloff colour
+                fp[2] = 0.75f // falloff colour
                 fp[3] = 0f // falloff speed
                 2
             }
@@ -63,11 +63,13 @@ class NativeStockFrames(
         }
         val out = FloatArray(NativeStock.PIXELS)
         if (!NativeStock.render(nativeStyle, ip, fp, levels, out)) return null
-        return out
+        // Stock renderer coordinates start at the lower left. ScreenFrame
+        // uses the upper left, like all other OpenIO renderers.
+        return FloatArray(out.size) { i -> out[(SCREEN_HEIGHT - 1 - i / SCREEN_WIDTH) * SCREEN_WIDTH + i % SCREEN_WIDTH] }
     }
 
     companion object {
-        /** io.sdk ships `libquasar_daemons.so` uncompressed in this APK. */
+        /** Source of firmware libraries copied into the private code cache at startup. */
         const val DEFAULT_APK = "/system/priv-app/ServicesIosdk/ServicesIosdk.apk"
 
         private const val SCREEN_WIDTH = 25
