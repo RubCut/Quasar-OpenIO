@@ -77,7 +77,7 @@ APK. Watchdog SDK, HAL lease, mute/revoke/TTL и boot launcher не измене
 
 ## Проверка на устройстве
 
-Устройство `192.168.1.148:5555`, Android 9, firmware `5000000921`. Установка
+Станция Макс, Android 9, firmware `5000000921`. Установка
 через `adb install -r`; экран, ввод, SDK Stop watchdog и физический producer
 восстановились. Все сохранённые ключи настроек совпали до/после установки.
 Boot ID `b41b9232-333b-4b0f-a825-4bb7eaed7105`, HAL6677 и audioserver6921
@@ -143,6 +143,5 @@ lint, APK v2 signature, `verify.sh`, JS/shell syntax. Новые регресс�
 Read-only framebuffer показывает shadow buffer драйвера; успешный commit
 подтверждает возврат ioctl, но не измеряет светодиоды оптическим способом.
 
-Исходные замеры, binary RGB traces, APK до/после и настройки сохранены в
-`/tmp/opencode/openio-performance-*`; рабочий APK до оптимизации:
-`/tmp/opencode/openio-performance-baseline/dist/quasar-openio-debug.apk`.
+Исходные замеры и binary RGB traces не включены в репозиторий; итоговые метрики
+приведены выше.

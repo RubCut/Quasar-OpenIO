@@ -101,8 +101,8 @@ exception. `RECORD_AUDIO` and AppOps remain enforced by Android for every client
 
 ## Recovery record
 
-Diagnostics and before/after snapshots are in `/tmp/opencode/openio-mic-slot` on
-the host. No XML, firmware, volume, AppOps, or io process restart was performed.
+Host-side diagnostic snapshots are not included in the repository. No XML,
+firmware, volume, AppOps, or io process restart was performed.
 The two stalled probe processes were terminated with SIGTERM.
 
 Audioserver's automatic replacement ran in SELinux domain `init` and failed to

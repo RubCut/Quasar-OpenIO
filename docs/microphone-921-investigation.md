@@ -125,8 +125,8 @@ Watchdog самостоятельно восстановил оригиналы.
 исходные firmware/root identity, canonical hashes, mounts, OTA-правила и
 настройки OpenIO; сохранён существующий audioserver bind. Этот результат
 доказывает загрузку пары и восстановление штатного capture, но ещё не передачу
-физического микрофона приложениям. Материалы: `/tmp/opencode/quasar-mic-install/`,
-`PARENT-REVIEW.md`, `mic-slot02-runtime-corrected.json`, `after-mic-slot02.json`.
+физического микрофона приложениям. Подробные runtime snapshots не включены в
+репозиторий.
 
 Следующий слот с primary `349c90dc…` и effect `d484f857…` подтвердил отдельный
 active mono input62/session9 для обычного UID10057: default MIC/mono48,
@@ -136,7 +136,7 @@ builtin route5/type15, отдельный audio patch. Исправление т
 свой процесс по timeout. Нулевая выдача при закрытой lease этим не доказана.
 Source lease не выдавалась. Контроллер восстановил originals; повторно
 подтверждены stock capture16/48 и исходные root/OTA/mount/settings invariants.
-Tombstone и результаты сохранены в `mic-slot03-*` локального каталога trial.
+Tombstone и runtime snapshots не включены в репозиторий.
 
 Offline review actual HIDL4 подтвердил причину crash: в legacy
 `audio_stream` после `dump` пропущены `get_device` и `set_device`, поэтому
@@ -173,24 +173,10 @@ Actual `/vendor/etc/audio_effects.xml` автоматически назнача
 вытесняет прежнего клиента, а streaming временно отключает сбор истории.
 Поэтому этот интерфейс не выбран как пассивный источник production backend.
 
-## Сохранённые доказательства
+## Диагностические материалы
 
-Локальные диагностические материалы рабочего компьютера:
-
-- `/tmp/opencode/quasar-mic-priority/` — обычный APK, policy/proc snapshots,
-  actual ELF, readonly tap и JSON-результат.
-- `/tmp/opencode/quasar-mic-native/PHYSICAL-HAL.md` — actual HAL read,
-  ownership, ошибки, mono и mute.
-- `/tmp/opencode/quasar-mic-native/POLICY-SHARING.md` — actual policy,
-  session/UID lifecycle и tinyalsa open.
-- `/tmp/opencode/quasar-mic-io/REPORT.md` — штатный audiosender и его влияние
-  на общего клиента и history collector.
-- `/tmp/opencode/quasar-mic-shared/` — автоматический inspection-only helper,
-  IPC-контракт, host-проверки и результат ограниченного запуска на устройстве.
-- `/tmp/opencode/quasar-mic-native/ACTUAL-AF-RISKS.md` — проверка actual
-  AudioFlinger, fanout, effect chains и lifecycle.
-- `/tmp/opencode/quasar-mic-app/CHANNEL-MAP.md` — трасса порядка Java/JNI/io;
-  точная карта текущего выхода VQE пока не установлена.
+Рабочие APK, snapshots, traces и tombstones не включены в репозиторий.
+Подтверждённые результаты и ограничения приведены в соответствующих разделах.
 
 В этом этапе не было reboot, обновления firmware, изменений root, ADB,
 OTA-блокировок, роутера, SELinux или повторения dynamic recorder mix.
@@ -216,8 +202,8 @@ input54/UID10039. Значит, успешное создание AudioRecord н
 Lease не выдавалась. Автоматический rollback завершился успешно,
 stock hashes/mounts повторно подтверждены, stage архивирован. Slot04 также не
 доказывает физический сигнал или closed-gate silence; backend остаётся
-непроверенным и не готов к production. Подробности и сохранённые root-visible
-логи: `/tmp/opencode/quasar-mic-install/SLOT04-OPEN-CANCEL-REVIEW.md`.
+непроверенным и не готов к production. Подробные root-visible логи не включены
+в репозиторий.
 
 ### Проверка AVB и системных разделов
 
@@ -232,8 +218,7 @@ remount, изменения boot/vbmeta/AVB или reboot.
 read-only root и `/vendor` в shell/init namespace, firmware `5000000921` и
 совпадение закреплённых system/vendor hashes. Boot properties показывают AVB
 `green`, verity `enforcing`, vbmeta `locked`. Это не поблочная проверка всех
-разделов; полный read-only аудит сохранён в
-`/tmp/opencode/quasar-mic-install/avb-safety-readonly-20261212-083043.json`.
+разделов.
 
 Offline `SLOT03-READ-REVIEW.md` дополнительно фиксирует пределы доказательства:
 старая таблица действительно несовместима с фактическими HIDL4 offset-ами, а
@@ -273,10 +258,9 @@ Actual HIDL4 загружает metadata callback из `audio_stream_in + 0x5c`
 
 Source lease не выдавалась. Обязательный rollback завершился code0; исходные
 hashes, stock capture16/48, root/ADB, OTA и настройки OpenIO подтверждены.
-AVB остался green/enforcing/locked. Stage архивирован в
-`/data/vendor/openio-mic-restored-slot05-diagnostics12`. Процессы io.sdk и
-OpenIO сохранились; HAL/audioserver восстановлены. Материалы находятся в
-`/tmp/opencode/quasar-mic-install/slot05-*` и `after-slot05-diagnostics12.json`.
+AVB остался green/enforcing/locked. Stage архивирован на устройстве. Процессы
+io.sdk и OpenIO сохранились; HAL/audioserver восстановлены. Локальные материалы
+слота не включены в репозиторий.
 
 ### Отдельный кандидат с полной таблицей
 
@@ -331,8 +315,8 @@ SmartTube играл до слота; он был поставлен на пау
 вернула media session в состояние PLAYING. Последующий snapshot уже показал
 SmartTube BrowseActivity без активной playback session; поэтому сохранение
 самого видеоконтента после аудиоперезапуска не подтверждено. Другие приложения
-не запускались. Полный probe: `/tmp/opencode/quasar-mic-install/slot06-fullabi02-mono48-closed.json`;
-сводка, runtime, rollback, post-snapshot и media state лежат в том же каталоге.
+не запускались. Полный probe, runtime, rollback, post-snapshot и media state не
+включены в репозиторий.
 
 ### Slot08b: Gemini Live на его штатном формате 16 кГц
 
@@ -356,9 +340,8 @@ Lease writer завершился с code0 и TTL 5 с; после неё source
 не было; громкость осталась 26. OpenIO mic после rollback по-прежнему
 `disabled`, поэтому этот опыт не оставляет постоянную выдачу источника.
 
-Полные логи Gemini и подтверждение короткой lease: `/tmp/opencode/quasar-mic-install/slot08b-gemini.json`;
-runtime — `slot08b-gemini-runtime.json`, post-snapshot —
-`post-slot08b-gemini.json`. Контроллер сообщил transient Binder-query warnings
+Полные логи Gemini и runtime snapshots не включены в репозиторий. Контроллер
+сообщил transient Binder-query warnings
 на stderr, но apply/rollback вернули code0; сервисы, штатные hashes и
 восстановленный stage независимо проверены после слота.
 
@@ -379,9 +362,8 @@ Host-проверки controller прошли (60 тестов), а C lease help
 Java 17. Эти результаты проверяют код и bundle, но не заменяют bounded live-тест
 именно APK-интеграции; новая версия на Станцию в этом изменении не устанавливалась.
 
-Read-only baseline перед возможным live-тестом сохранён как
-`/tmp/opencode/quasar-mic-install/pre-openio-integration-20261212.json`.
-На момент снимка OpenIO владел экраном, штатный io держал активный физический
+Read-only baseline перед возможным live-тестом показал, что OpenIO владел
+экраном, штатный io держал активный физический
 capture, а авто-визуализатор обнаруживал звук. Чтобы не прерывать текущую работу,
 APK не устанавливался и аудиомаршрут не переключался; baseline подтвердил, что
 firmware, штатные hashes, audio services, root/ADB и OTA-блокировки остались
@@ -416,8 +398,8 @@ EACCES в процессе установленного OpenIO ещё не по�
 ### Live-проверка APK после разрешения установки
 
 APK установлен через `adb install -r`, с сохранением UID10017 и настроек.
-Предыдущий APK, настройки и снимки сохранены в
-`/tmp/opencode/openio-device-test/`. Новый сервис получил `root=true` без ошибки;
+Предыдущий APK, настройки и снимки сохранены вне репозитория. Новый сервис
+получил `root=true` без ошибки;
 экран 25×16, кольцо и ввод открылись, четыре переключения OpenIO/stock завершились
 успешно. Штатный io не замораживался. Короткий AudioTrack-тест прошёл.
 
@@ -525,7 +507,7 @@ stage отсутствует. Это не подтверждает работу 
 новая активация микрофона не должна предшествовать этой проверке.
 Локально после остановки live-проб прошли45 app,80 domain и63 host tests;
 debug APK собран и подпись проверена. Кандидат с watchdog/liveness исправлениями
-сохранён в `/tmp/opencode/openio-device-test/local-watchdogfix-candidate.apk`,
+сохранён вне репозитория,
 SHA256 `a0df528223e5c87ffac7baef9ba29e1ac549cbad7a0f4cd3dd2f9dfa0b04d765`.
 Он не установлен и не заменяет `dist`; аппаратная проверка отсутствует.
 

@@ -2,8 +2,7 @@
 
 ## CastReceiver
 
-Установлен отдельный комплект CastReceiver из
-`/home/rubcut/castreceiver-mod/android/dist/`. SHA256 base APK:
+Использовался отдельный комплект CastReceiver. SHA256 base APK:
 `1a781eba54ff68f00a5baab4236fbbc65855d224b13b5b71d7e7a0bdf5ce0342`.
 Данные приёмника сохранены; повторно выгруженный APK совпал с собранным.
 
@@ -121,7 +120,4 @@ HAL/effect, boot launcher, lease/revoke/TTL и механизм SDK Stop/Start �
 правке не менялись. Контрольный Cast сохранил boot ID
 `b41b9232-333b-4b0f-a825-4bb7eaed7105`, HAL PID6677 и audioserver PID6921.
 
-Диагностические traces и резервные APK:
-`/tmp/opencode/cast-transition-fix/` и
-`/tmp/opencode/openio-stock-visualizers/`. Private traces содержат исходные
-Cast-сообщения и не включены в репозиторий.
+Исходные Cast traces и резервные APK не включены в репозиторий.

@@ -124,8 +124,7 @@ audioserver, display guard и launcher внутри APK побайтно сов�
 
 После команды пользователя «ставь» APK установлен через `adb install -r`.
 Повторно выгруженный установленный APK совпал по SHA256 с `dist`; все ключи
-`quasar_settings` сохранились. Предыдущий APK сохранён в
-`/tmp/opencode/openio-leasefix-deploy/previous.apk`.
+`quasar_settings` сохранились. Предыдущий APK сохранён вне репозитория.
 Новая пара HAL/effect подключена: hashes эффективных vendor-путей совпали
 с бандлом, обе библиотеки присутствуют в maps HAL. Маршрут `active`, OpenIO
 владеет экраном, запрос Stop сохранён, отдельный watchdog работает.

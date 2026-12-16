@@ -10,7 +10,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-export JAVA_HOME="${JAVA_HOME:-/home/rubcut/.jdks/temurin-17}"
+if [[ -z "${JAVA_HOME:-}" && -d "$HOME/.jdks/temurin-17" ]]; then
+    export JAVA_HOME="$HOME/.jdks/temurin-17"
+fi
 
 cd "$ROOT"
 LAUNCHER="emulator/build/install/emulator/bin/emulator"
